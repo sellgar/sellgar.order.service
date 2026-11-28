@@ -1,0 +1,4 @@
+[submodule "code/library/sellgar.outbox.library"]
+	path = code/library/sellgar.outbox.library
+	url = git@github.com:pyatakovvg/sellgar.outbox.library.git
+	branch = development

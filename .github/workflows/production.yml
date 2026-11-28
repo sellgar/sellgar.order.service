@@ -1,0 +1,46 @@
+name: Release to production
+run-name: Deploy ${{ inputs.release_tag }} to production
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Verified candidate tag from Releases
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+  packages: read
+
+concurrency:
+  group: order-service-production
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    if: github.ref == 'refs/heads/master'
+    uses: sellgar/sellgar.infrastructure/.github/workflows/validate-release.yml@delivery-v0.7.0
+    with:
+      release_tag: ${{ inputs.release_tag }}
+      migrations: true
+
+  delivery:
+    needs: validate
+    uses: sellgar/sellgar.infrastructure/.github/workflows/deliver-service.yml@delivery-v0.7.0
+    with:
+      environment: prod
+      namespace: sellgar-prod
+      release-name: order-service
+      source-revision: ${{ needs.validate.outputs.source }}
+      chart-revision: ${{ needs.validate.outputs.chart }}
+      image-digest: ${{ needs.validate.outputs.image }}
+      migration-image-digest: ${{ needs.validate.outputs.migration }}
+
+  back-merge:
+    needs: delivery
+    uses: sellgar/sellgar.infrastructure/.github/workflows/back-merge.yml@delivery-v0.7.0
+    permissions:
+      contents: read
+      pull-requests: write

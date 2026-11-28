@@ -1,0 +1,83 @@
+image:
+  repository: ghcr.io/sellgar/sellgar.order.service
+imagePullSecrets:
+- name: ghcr-pull
+applicationPort: 8080
+env:
+  AMQP_USERNAME:
+    valueFrom:
+      secretKeyRef:
+        name: rabbitmq-default-user
+        key: username
+  AMQP_PASSWORD:
+    valueFrom:
+      secretKeyRef:
+        name: rabbitmq-default-user
+        key: password
+  DATABASE_USERNAME:
+    valueFrom:
+      secretKeyRef:
+        name: order-database
+        key: username
+  DATABASE_PASSWORD:
+    valueFrom:
+      secretKeyRef:
+        name: order-database
+        key: password
+podSecurityContext:
+  runAsUser: 1000
+  runAsGroup: 1000
+  fsGroup: 1000
+volumeMounts:
+- name: temporary-files
+  mountPath: /tmp
+volumes:
+- name: temporary-files
+  emptyDir:
+    sizeLimit: 32Mi
+probes:
+  startup:
+    httpGet:
+      path: /health
+      port: http
+    periodSeconds: 2
+    failureThreshold: 90
+  readiness:
+    httpGet:
+      path: /health
+      port: http
+    periodSeconds: 5
+  liveness:
+    tcpSocket:
+      port: http
+    periodSeconds: 10
+resources:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+  limits:
+    memory: 512Mi
+ingress:
+  enabled: false
+migration:
+  enabled: false
+  image:
+    repository: ghcr.io/sellgar/sellgar.order.service
+  env:
+    DATABASE_USERNAME:
+      valueFrom:
+        secretKeyRef:
+          name: order-database
+          key: username
+    DATABASE_PASSWORD:
+      valueFrom:
+        secretKeyRef:
+          name: order-database
+          key: password
+  backoffLimit: 0
+  activeDeadlineSeconds: 600
+  ttlSecondsAfterFinished: 86400
+environmentFile:
+  enabled: true
+  filename: .env
+  mountPath: /app/.env

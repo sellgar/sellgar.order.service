@@ -1,0 +1,84 @@
+import { Module } from '@nestjs/common';
+import { ConfigModule, ConfigService } from '@nestjs/config';
+import { ClientsModule, Transport } from '@nestjs/microservices';
+import { TypeOrmModule } from '@nestjs/typeorm';
+import { OutboxModule } from '@sellgar/outbox';
+
+import { OrderDatabaseOptions } from './database/order-database.options';
+import { HealthController } from './health/health.controller';
+import { CommerceGateway } from './integration/commerce/commerce.gateway';
+import { OrderEventsRepository } from './integration/outbox/order-events.repository';
+import { ORDER_OUTBOX_OPTIONS } from './integration/outbox/order-outbox.options';
+import { PaymentGateway } from './integration/payment/payment.gateway';
+import { PaymentResultService } from './integration/payment/payment-result.service';
+import { PaymentEventsController } from './integration/payment/payment-events.controller';
+import { OrderController } from './order/controller/order.controller';
+import { OrderCommandRepository } from './order/repository/order-command.repository';
+import { OrderQueryRepository } from './order/repository/order-query.repository';
+import { OrderWorkRepository } from './order/repository/order-work.repository';
+import { OrderProcessorService } from './order/service/order-processor.service';
+import { OrderSnapshotFactory } from './order/service/order-snapshot.factory';
+import { OrderStateMachine } from './order/service/order-state-machine';
+import { OrderWorkerService } from './order/service/order-worker.service';
+import { OrderService } from './order/service/order.service';
+
+const clients = [
+  { name: 'ORDER_CART_CLIENT', queue: 'AMQP_CART_SRV_COMMAND_QUEUE' },
+  { name: 'ORDER_STORE_CLIENT', queue: 'AMQP_STORE_SRV_COMMAND_QUEUE' },
+  { name: 'ORDER_PAYMENT_CLIENT', queue: 'AMQP_PAYMENT_SRV_COMMAND_QUEUE' },
+  { name: ORDER_OUTBOX_OPTIONS.eventClientToken, queue: null },
+];
+
+@Module({
+  imports: [
+    ConfigModule.forRoot({ isGlobal: true, envFilePath: '.env' }),
+    TypeOrmModule.forRootAsync({ useFactory: () => OrderDatabaseOptions.create(process.env) }),
+    ClientsModule.registerAsync({
+      isGlobal: true,
+      clients: clients.map((client) => ({
+        name: client.name,
+        inject: [ConfigService],
+        useFactory: (config: ConfigService) => ({
+          transport: Transport.RMQ,
+          options: {
+            urls: [
+              {
+                hostname: config.getOrThrow('AMQP_HOSTNAME'),
+                port: Number(config.get('AMQP_PORT', 5672)),
+                username: config.getOrThrow('AMQP_USERNAME'),
+                password: config.getOrThrow('AMQP_PASSWORD'),
+              },
+            ],
+            queue: client.queue ? config.getOrThrow<string>(client.queue) : '',
+            queueOptions: client.queue ? { durable: true } : { durable: false, autoDelete: true },
+            persistent: true,
+            ...(client.queue
+              ? {}
+              : {
+                  exchange: config.getOrThrow('AMQP_EVENTS_EXCHANGE'),
+                  exchangeType: 'topic',
+                  wildcards: true,
+                }),
+          },
+        }),
+      })),
+    }),
+    OutboxModule.forRoot(ORDER_OUTBOX_OPTIONS),
+  ],
+  controllers: [OrderController, HealthController, PaymentEventsController],
+  providers: [
+    CommerceGateway,
+    OrderEventsRepository,
+    OrderCommandRepository,
+    OrderQueryRepository,
+    OrderWorkRepository,
+    OrderProcessorService,
+    OrderSnapshotFactory,
+    OrderStateMachine,
+    OrderWorkerService,
+    OrderService,
+    PaymentGateway,
+    PaymentResultService,
+  ],
+})
+export class AppModule {}
