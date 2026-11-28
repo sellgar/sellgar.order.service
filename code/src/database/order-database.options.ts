@@ -1,3 +1,4 @@
+import { OrderListModel } from '../order/management/entity/order-list.model';
 import { join } from 'node:path';
 
 import { DataSourceOptions } from 'typeorm';
@@ -23,7 +24,7 @@ export class OrderDatabaseOptions {
       database: env.DATABASE_DATABASE_NAME,
       schema,
       extra: { options: `-c search_path=${schema},public` },
-      entities: [],
+      entities: [OrderListModel],
       migrations: [join(__dirname, 'migrations', '*.{ts,js}')],
       installExtensions: false,
       synchronize: false,

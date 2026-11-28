@@ -1,3 +1,4 @@
+import { OrderItemStateEntity } from '../management/entity/order-item-state.entity';
 import { OrderStatus } from '../enum/order-status.enum';
 import { OrderStep } from '../enum/order-step.enum';
 import { OrderSelectionEntity } from './order-selection.entity';
@@ -9,6 +10,13 @@ export interface OrderRow {
   cart_uuid: string;
   checkout_uuid: string;
   reservation_uuid: string;
+  item_state: OrderItemStateEntity[];
+  current_total: string;
+  paid_amount: string;
+  refunded_amount: string;
+  refund_pending_amount: string;
+  payment_amount: string | null;
+  management_busy: boolean;
   version: string;
   status: OrderStatus;
   step: OrderStep | null;

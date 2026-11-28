@@ -27,6 +27,18 @@ export class CommerceGateway {
     return this.request(this.store, 'store.reservation.release', input);
   }
 
+  releaseItems(input: object): Promise<unknown> {
+    return this.request(this.store, 'store.reservation.releaseItems', input);
+  }
+
+  settle(input: object): Promise<unknown> {
+    return this.request(this.store, 'store.reservation.settle', input);
+  }
+
+  restock(input: object): Promise<unknown> {
+    return this.request(this.store, 'store.reservation.restock', input);
+  }
+
   private async request(client: ClientProxy, cmd: string, input: object): Promise<unknown> {
     try {
       return await firstValueFrom(

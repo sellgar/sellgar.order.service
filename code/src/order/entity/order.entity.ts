@@ -1,7 +1,9 @@
+import { OrderManagementEntity } from '../management/entity/order-management.entity';
 import { OrderStatus } from '../enum/order-status.enum';
 import { OrderSelectionEntity } from './order-selection.entity';
 
 export interface OrderEntity {
+  management: OrderManagementEntity;
   uuid: string;
   version: string;
   status: OrderStatus;

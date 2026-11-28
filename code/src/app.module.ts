@@ -1,3 +1,13 @@
+import { PaginationModule } from '@sellgar/pagination';
+import { RefundEventsController } from './integration/payment/refund-events.controller';
+import { RefundResultService } from './integration/payment/refund-result.service';
+import { OrderAdminController } from './order/management/controller/order-admin.controller';
+import { OrderAdminQueryRepository } from './order/management/repository/order-admin-query.repository';
+import { OrderOperationWorkRepository } from './order/management/repository/order-operation-work.repository';
+import { OrderAdminService } from './order/management/service/order-admin.service';
+import { OrderManagementStateMachine } from './order/management/service/order-management-state-machine';
+import { OrderOperationPlanner } from './order/management/service/order-operation-planner';
+import { OrderOperationProcessorService } from './order/management/service/order-operation-processor.service';
 import { Module } from '@nestjs/common';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { ClientsModule, Transport } from '@nestjs/microservices';
@@ -31,6 +41,7 @@ const clients = [
 
 @Module({
   imports: [
+    PaginationModule,
     ConfigModule.forRoot({ isGlobal: true, envFilePath: '.env' }),
     TypeOrmModule.forRootAsync({ useFactory: () => OrderDatabaseOptions.create(process.env) }),
     ClientsModule.registerAsync({
@@ -65,8 +76,21 @@ const clients = [
     }),
     OutboxModule.forRoot(ORDER_OUTBOX_OPTIONS),
   ],
-  controllers: [OrderController, HealthController, PaymentEventsController],
+  controllers: [
+    OrderController,
+    HealthController,
+    PaymentEventsController,
+    RefundEventsController,
+    OrderAdminController,
+  ],
   providers: [
+    RefundResultService,
+    OrderAdminQueryRepository,
+    OrderOperationWorkRepository,
+    OrderAdminService,
+    OrderManagementStateMachine,
+    OrderOperationPlanner,
+    OrderOperationProcessorService,
     CommerceGateway,
     OrderEventsRepository,
     OrderCommandRepository,

@@ -36,7 +36,10 @@ export class PaymentResultService {
       if (!row) throw new NotFoundException('Current order payment not found');
       if (row.payment_uuid !== fact.paymentUuid) return;
       if (BigInt(fact.version) <= BigInt(row.payment_source_version)) return;
-      if (fact.amount !== row.snapshot.itemsTotal || fact.currencyCode !== row.snapshot.currencyCode)
+      if (
+        fact.amount !== (row.payment_amount ?? row.snapshot.itemsTotal) ||
+        fact.currencyCode !== row.snapshot.currencyCode
+      )
         throw new ConflictException('Payment does not match the agreement');
       const status =
         fact.status === 'processing'
@@ -48,7 +51,7 @@ export class PaymentResultService {
       const [next] = queryRows<OrderRow>(
         await manager.query(
           `UPDATE orders SET status=$2,step=NULL,payment_source_version=$3,
-        payment_provider=$4,lease_uuid=NULL,lease_until=NULL,version=version+1,updated_at=now() WHERE uuid=$1 RETURNING *`,
+        payment_provider=$4,paid_amount=CASE WHEN $2='paid' THEN payment_amount ELSE paid_amount END,lease_uuid=NULL,lease_until=NULL,version=version+1,updated_at=now() WHERE uuid=$1 RETURNING *`,
           [row.uuid, status, fact.version, fact.provider],
         ),
       );

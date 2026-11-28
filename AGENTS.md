@@ -33,3 +33,24 @@
 - Deploy artifacts и первый rollout: docs/deployment.md. Общий delivery-v0.7.0,
   unit до build, отдельная migrate job; Helm CI владеет приложением, Argo — платформой.
   Не создавать отдельный runner и не публиковать CI до подготовки его доступов/БД.
+
+## Управление заказами
+
+- Контракт API и границы: `docs/order-management-contract.md`; реализация — `code/src/order/management/`.
+- Исходный `snapshot` не редактируется. Применённые количества/итог лежат отдельно;
+  `order_operation` сохраняет менеджера, причину, исходную команду и долговечный шаг.
+- reduce принимает целевые количества; fulfill покрывает все оставшиеся строки;
+  return/restock принимают положительные дельты. Увеличение/замена не поддерживаются.
+- Пока начальная оплата processing, все manager mutations дают 409. На первом этапе
+  одна manager operation выполняется до конца, включая подтверждение refund. Конкурирующие
+  действия отклоняются; failed refund снимает блокировку и оставляет сумму к возврату.
+- `OrderOperationProcessorService.runOnce()` исполняет сохранённые шаги. Общий worker
+  вызывает его вместе с checkout processor; `ORDER_WORKER_ENABLED=false` выключает оба.
+- Partial release/settle/restock принадлежат Store; refund — Payment. Физический
+  приход возвращённого товара не происходит автоматически при денежном возврате.
+- Платёж фиксирует `payment_amount`; ответы провайдера сверяются с суммой этой попытки,
+  а не с исходным или впоследствии скорректированным итогом. Деньги — decimal strings.
+- Admin list использует shared pagination submodule, limit/nextToken без COUNT;
+  `PAGINATION_TOKEN_SECRET` обязателен. Helm ссылается на `order-pagination/token-secret`.
+- rollout: Store migration/application → Payment refund contract → Order migration/application
+  (с заранее созданным pagination Secret) → gateways/UI. Только по запросу публикации.

@@ -1,3 +1,13 @@
+import { OrderStatus } from '../src/order/enum/order-status.enum';
+import { CursorPagination } from '@sellgar/pagination';
+import { OrderAdminQueryRepository } from '../src/order/management/repository/order-admin-query.repository';
+import { OrderOperationWorkRepository } from '../src/order/management/repository/order-operation-work.repository';
+import { OrderAdminService } from '../src/order/management/service/order-admin.service';
+import { OrderManagementStateMachine } from '../src/order/management/service/order-management-state-machine';
+import { OrderOperationPlanner } from '../src/order/management/service/order-operation-planner';
+import { OrderOperationProcessorService } from '../src/order/management/service/order-operation-processor.service';
+import { RefundResultService } from '../src/integration/payment/refund-result.service';
+import { OrderOperationRow } from '../src/order/management/entity/order-operation-row.entity';
 import 'reflect-metadata';
 
 import { readFileSync } from 'node:fs';
@@ -22,6 +32,7 @@ import { OrderSnapshotFactory } from '../src/order/service/order-snapshot.factor
 import { OrderStateMachine } from '../src/order/service/order-state-machine';
 import { OrderService } from '../src/order/service/order.service';
 import { OrderEvent } from '../src/order/enum/order-event.enum';
+import { AddOrderPhone1795900000000 } from '../src/database/migrations/1795900000000-add-order-phone';
 import { OrderStep } from '../src/order/enum/order-step.enum';
 
 describe('Order agreements and acceptance in PostgreSQL', () => {
@@ -33,7 +44,12 @@ describe('Order agreements and acceptance in PostgreSQL', () => {
   let work: OrderWorkRepository;
   let processor: OrderProcessorService;
   let paymentResults: PaymentResultService;
-  const payments = { start: jest.fn() };
+  const payments = { start: jest.fn(), refund: jest.fn(), getRefund: jest.fn() };
+  let admin: OrderAdminService;
+  let adminQueries: OrderAdminQueryRepository;
+  let managementWork: OrderOperationWorkRepository;
+  let managementProcessor: OrderOperationProcessorService;
+  let refunds: RefundResultService;
   let fixture: ReturnType<typeof data>;
   const commerce = {
     preview: jest.fn(),
@@ -41,6 +57,9 @@ describe('Order agreements and acceptance in PostgreSQL', () => {
     cancel: jest.fn(),
     reserve: jest.fn(),
     release: jest.fn(),
+    releaseItems: jest.fn(),
+    settle: jest.fn(),
+    restock: jest.fn(),
   };
 
   function data() {
@@ -82,7 +101,12 @@ describe('Order agreements and acceptance in PostgreSQL', () => {
     shopUuid: fixture.input.shopUuid,
   });
   const confirm = (uuid: string) =>
-    service.confirm({ ...scope(uuid), commandId: randomUUID(), email: 'buyer@example.org', phone: '+79991234567' });
+    service.confirm({
+      ...scope(uuid),
+      commandId: randomUUID(),
+      email: 'buyer@example.org',
+      phone: '+79991234567',
+    });
   const retryNow = async () => {
     await db.query('UPDATE orders SET next_attempt_at=now()');
   };
@@ -106,12 +130,33 @@ describe('Order agreements and acceptance in PostgreSQL', () => {
     } finally {
       await control.destroy();
     }
-    db = await new DataSource(OrderDatabaseOptions.create({ ...env, ORDER_DATABASE_SCHEMA: schema })).initialize();
+    db = await new DataSource(
+      OrderDatabaseOptions.create({ ...env, ORDER_DATABASE_SCHEMA: schema }),
+    ).initialize();
     await db.runMigrations();
     await db.undoLastMigration();
     await db.runMigrations();
     events = new OrderEventsRepository(new OutboxWriter(ORDER_OUTBOX_OPTIONS));
     queries = new OrderQueryRepository(db);
+    adminQueries = new OrderAdminQueryRepository(
+      db,
+      queries,
+      new CursorPagination('test-order-pagination-secret-at-least-32-chars'),
+    );
+    admin = new OrderAdminService(
+      new OrderCommandRepository(db),
+      adminQueries,
+      new OrderOperationPlanner(new OrderManagementStateMachine()),
+      events,
+    );
+    managementWork = new OrderOperationWorkRepository(db, events);
+    refunds = new RefundResultService(db, events);
+    managementProcessor = new OrderOperationProcessorService(
+      managementWork,
+      commerce as unknown as CommerceGateway,
+      payments as unknown as PaymentGateway,
+      refunds,
+    );
     const states = new OrderStateMachine();
     work = new OrderWorkRepository(db, states, events);
     paymentResults = new PaymentResultService(db, states, events);
@@ -134,6 +179,27 @@ describe('Order agreements and acceptance in PostgreSQL', () => {
   beforeEach(async () => {
     jest.restoreAllMocks();
     for (const mock of Object.values(commerce)) mock.mockReset();
+    payments.refund.mockReset().mockImplementation(async (input) => ({
+      ...input,
+      uuid: input.refundUuid,
+      provider: 'test',
+      status: 'processing',
+      version: '1',
+    }));
+    payments.getRefund.mockReset().mockImplementation(async (input) => {
+      const [operation] = await db.query('SELECT * FROM order_operation WHERE refund_uuid=$1', [
+        input.refundUuid,
+      ]);
+      return {
+        ...input,
+        uuid: input.refundUuid,
+        amount: operation.amount,
+        currencyCode: 'RUB',
+        provider: 'test',
+        status: 'succeeded',
+        version: '2',
+      };
+    });
     payments.start.mockReset().mockImplementation(async (input) => ({
       uuid: input.paymentUuid,
       orderUuid: input.orderUuid,
@@ -143,7 +209,7 @@ describe('Order agreements and acceptance in PostgreSQL', () => {
       status: 'processing',
       version: '1',
     }));
-    if (db?.isInitialized) await db.query('TRUNCATE orders,command_request,outbox_event');
+    if (db?.isInitialized) await db.query('TRUNCATE order_operation,orders,command_request,outbox_event');
     fixture = data();
     commerce.preview.mockImplementation(async () => fixture.snapshot);
     commerce.prepare.mockImplementation(async (input) => ({
@@ -162,6 +228,13 @@ describe('Order agreements and acceptance in PostgreSQL', () => {
       shopUuid: input.shopUuid,
       status: 'active',
     }));
+    for (const method of [commerce.releaseItems, commerce.settle, commerce.restock])
+      method.mockImplementation(async (input) => ({
+        uuid: input.reservationUuid,
+        orderUuid: input.orderUuid,
+        shopUuid: input.shopUuid,
+        status: method === commerce.releaseItems ? 'active' : 'settled',
+      }));
     commerce.release.mockImplementation(async (input) => ({
       uuid: input.reservationUuid,
       orderUuid: input.orderUuid,
@@ -190,7 +263,9 @@ describe('Order agreements and acceptance in PostgreSQL', () => {
 
   it('rejects a changed command and isolates orders by owner and shop', async () => {
     const order = await create();
-    await expect(service.createDraft({ ...fixture.input, ownerUuid: randomUUID() })).rejects.toThrow('another request');
+    await expect(service.createDraft({ ...fixture.input, ownerUuid: randomUUID() })).rejects.toThrow(
+      'another request',
+    );
     await expect(queries.get({ ...scope(order.uuid), ownerUuid: randomUUID() })).rejects.toThrow('not found');
     await expect(queries.get({ ...scope(order.uuid), shopUuid: randomUUID() })).rejects.toThrow('not found');
   });
@@ -198,21 +273,28 @@ describe('Order agreements and acceptance in PostgreSQL', () => {
   it('keeps the agreement immutable at the database boundary', async () => {
     const order = await create();
     await expect(
-      db.query("UPDATE orders SET snapshot=jsonb_set(snapshot,'{itemsTotal}','\"0.01\"') WHERE uuid=$1", [order.uuid]),
+      db.query("UPDATE orders SET snapshot=jsonb_set(snapshot,'{itemsTotal}','\"0.01\"') WHERE uuid=$1", [
+        order.uuid,
+      ]),
     ).rejects.toThrow('immutable');
     await confirm(order.uuid);
-    await expect(db.query("UPDATE orders SET email='other@example.org' WHERE uuid=$1", [order.uuid])).rejects.toThrow(
-      'immutable',
-    );
-    await expect(db.query("UPDATE orders SET phone='+79991234568' WHERE uuid=$1", [order.uuid])).rejects.toThrow(
-      'immutable',
-    );
+    await expect(
+      db.query("UPDATE orders SET email='other@example.org' WHERE uuid=$1", [order.uuid]),
+    ).rejects.toThrow('immutable');
+    await expect(
+      db.query("UPDATE orders SET phone='+79991234568' WHERE uuid=$1", [order.uuid]),
+    ).rejects.toThrow('immutable');
     expect((await queries.get(scope(order.uuid))).snapshot.itemsTotal).toBe('251.00');
   });
 
   it('confirms once with email and a stable private link, without exposing its token in outbox', async () => {
     const order = await create();
-    const input = { ...scope(order.uuid), commandId: randomUUID(), email: 'buyer@example.org', phone: '+79991234567' };
+    const input = {
+      ...scope(order.uuid),
+      commandId: randomUUID(),
+      email: 'buyer@example.org',
+      phone: '+79991234567',
+    };
     const [a, b] = await Promise.all([service.confirm(input), service.confirm(input)]);
     expect(a).toEqual(b);
     expect(a.order.phone).toBe(input.phone);
@@ -226,11 +308,19 @@ describe('Order agreements and acceptance in PostgreSQL', () => {
     expect(JSON.stringify(await db.query('SELECT payload FROM outbox_event'))).not.toContain(a.accessToken);
     expect(JSON.stringify(await db.query('SELECT payload FROM outbox_event'))).not.toContain(input.phone);
     await expect(service.confirm({ ...input, phone: '+79991234568' })).rejects.toThrow('another request');
-    await expect(db.undoLastMigration()).rejects.toThrow('Cannot remove existing order contacts');
+    const runner = db.createQueryRunner();
+    try {
+      await expect(new AddOrderPhone1795900000000().down(runner)).rejects.toThrow(
+        'Cannot remove existing order contacts',
+      );
+    } finally {
+      await runner.release();
+    }
   });
 
   it('preserves pre-migration agreements and cached responses without inventing a phone', async () => {
     const order = await create();
+    await db.undoLastMigration();
     await db.undoLastMigration();
     await db.query(
       `UPDATE orders SET status='confirming',step='prepare_cart',email='legacy@example.org',
@@ -271,7 +361,9 @@ describe('Order agreements and acceptance in PostgreSQL', () => {
     ]);
     expect(JSON.stringify(commerce.reserve.mock.calls)).not.toContain('price');
     expect(Date.parse(result.paymentDueAt!) - Date.now()).toBeGreaterThan(86300000);
-    const [event] = await db.query("SELECT payload FROM outbox_event WHERE event_type='order.checkout.completed'");
+    const [event] = await db.query(
+      "SELECT payload FROM outbox_event WHERE event_type='order.checkout.completed'",
+    );
     expect(event.payload).toEqual({
       cartUuid: fixture.input.cartUuid,
       ownerUuid: fixture.input.ownerUuid,
@@ -289,7 +381,9 @@ describe('Order agreements and acceptance in PostgreSQL', () => {
     expect(commerce.release).toHaveBeenCalledTimes(1);
     expect(commerce.cancel).toHaveBeenCalledTimes(1);
     expect(
-      (await db.query("SELECT count(*)::int n FROM outbox_event WHERE event_type='order.checkout.completed'"))[0].n,
+      (
+        await db.query("SELECT count(*)::int n FROM outbox_event WHERE event_type='order.checkout.completed'")
+      )[0].n,
     ).toBe(0);
   });
 
@@ -423,7 +517,9 @@ describe('Order agreements and acceptance in PostgreSQL', () => {
     await db.query("UPDATE orders SET lease_until=now()-interval '1 second' WHERE uuid=$1", [order.uuid]);
     const current = (await work.claim())!;
     await work.apply(old, null, OrderStep.RESERVE_STOCK);
-    expect((await db.query('SELECT step FROM orders WHERE uuid=$1', [order.uuid]))[0].step).toBe('prepare_cart');
+    expect((await db.query('SELECT step FROM orders WHERE uuid=$1', [order.uuid]))[0].step).toBe(
+      'prepare_cart',
+    );
     await work.retry(current);
     await retryNow();
     const restarted = new OrderProcessorService(
@@ -476,7 +572,252 @@ describe('Order agreements and acceptance in PostgreSQL', () => {
     expect((await queries.get(scope(order.uuid))).status).toBe('ready');
     expect(commerce.reserve.mock.calls[0][0]).toEqual(commerce.reserve.mock.calls[1][0]);
     expect(
-      (await db.query("SELECT count(*)::int n FROM outbox_event WHERE event_type='order.checkout.completed'"))[0].n,
+      (
+        await db.query("SELECT count(*)::int n FROM outbox_event WHERE event_type='order.checkout.completed'")
+      )[0].n,
     ).toBe(1);
+  });
+  async function accepted(paid = false) {
+    const order = await create();
+    await confirm(order.uuid);
+    await tick(2);
+    if (paid) {
+      const paying = await service.pay({ ...scope(order.uuid), commandId: randomUUID() });
+      await tick();
+      await paymentResults.observe({
+        paymentUuid: paying.paymentUuid,
+        orderUuid: order.uuid,
+        amount: paying.management.currentTotal,
+        currencyCode: 'RUB',
+        provider: 'test',
+        status: 'succeeded',
+        version: '2',
+      });
+    }
+    return adminQueries.detail(order.uuid);
+  }
+
+  async function manage(
+    uuid: string,
+    kind: OrderOperationRow['kind'],
+    items: { recordUuid: string; quantity: number }[] = [],
+  ) {
+    const order = await adminQueries.detail(uuid);
+    return admin.execute(
+      kind,
+      {
+        orderUuid: uuid,
+        commandId: randomUUID(),
+        expectedVersion: order.version,
+        actorUuid: randomUUID(),
+        reason: 'По просьбе покупателя',
+      },
+      items,
+    );
+  }
+
+  async function managementTick(count = 1) {
+    for (let i = 0; i < count; i++) {
+      await db.query('UPDATE order_operation SET next_attempt_at=now()');
+      await managementProcessor.runOnce();
+    }
+  }
+
+  it('cancels ready order once, preserves agreement and rejects stale/concurrent management', async () => {
+    const order = await accepted();
+    const request = {
+      orderUuid: order.uuid,
+      commandId: randomUUID(),
+      expectedVersion: order.version,
+      actorUuid: randomUUID(),
+      reason: 'Отмена покупателем',
+    };
+    const [a, b] = await Promise.all([admin.execute('cancel', request), admin.execute('cancel', request)]);
+    expect(a).toEqual(b);
+    await expect(admin.execute('cancel', { ...request, commandId: randomUUID() })).rejects.toThrow('version');
+    await expect(service.pay({ ...scope(order.uuid), commandId: randomUUID() })).rejects.toThrow(
+      'management',
+    );
+    await managementTick();
+    const result = await adminQueries.detail(order.uuid);
+    expect(result.status).toBe('cancelled');
+    expect(result.management).toMatchObject({ currentTotal: '0.00', paidAmount: '0.00', inProcess: false });
+    expect(result.snapshot).toEqual(order.snapshot);
+    expect(result.operations).toHaveLength(1);
+    expect(commerce.release).toHaveBeenCalledTimes(1);
+    await expect(db.undoLastMigration()).rejects.toThrow('management history');
+  });
+
+  it('reduces ready quantities and charges only current total without rewriting snapshot', async () => {
+    const order = await accepted();
+    await manage(order.uuid, 'reduce', [{ recordUuid: fixture.input.items[0].recordUuid, quantity: 1 }]);
+    await managementTick();
+    const reduced = await adminQueries.detail(order.uuid);
+    expect(reduced.management.items[0]).toMatchObject({
+      quantity: 1,
+      cancelledQuantity: 1,
+      subtotal: '125.50',
+    });
+    expect(reduced.management.currentTotal).toBe('125.50');
+    const payment = await service.pay({ ...scope(order.uuid), commandId: randomUUID() });
+    await tick();
+    expect(payments.start.mock.calls[0][0].amount).toBe('125.50');
+    await paymentResults.observe({
+      paymentUuid: payment.paymentUuid,
+      orderUuid: order.uuid,
+      amount: '125.50',
+      currencyCode: 'RUB',
+      provider: 'test',
+      status: 'succeeded',
+      version: '2',
+    });
+    expect((await adminQueries.detail(order.uuid)).management.paidAmount).toBe('125.50');
+    expect(reduced.snapshot.itemsTotal).toBe('251.00');
+  });
+
+  it('blocks manager corrections while the initial payment outcome is processing', async () => {
+    const order = await accepted();
+    await service.pay({ ...scope(order.uuid), commandId: randomUUID() });
+    await expect(manage(order.uuid, 'cancel')).rejects.toThrow('processing');
+    await expect(
+      manage(order.uuid, 'reduce', [{ recordUuid: fixture.input.items[0].recordUuid, quantity: 1 }]),
+    ).rejects.toThrow('processing');
+  });
+
+  it('refunds a paid reduction, records failure as due, and safely retries a new refund', async () => {
+    const order = await accepted(true);
+    await manage(order.uuid, 'reduce', [{ recordUuid: fixture.input.items[0].recordUuid, quantity: 1 }]);
+    await managementTick(2);
+    const [operation] = await db.query('SELECT * FROM order_operation WHERE order_uuid=$1', [order.uuid]);
+    expect((await adminQueries.detail(order.uuid)).management).toMatchObject({
+      currentTotal: '125.50',
+      refundPendingAmount: '125.50',
+      refundedAmount: '0.00',
+    });
+    const failed = {
+      refundUuid: operation.refund_uuid,
+      paymentUuid: order.paymentUuid,
+      orderUuid: order.uuid,
+      amount: '125.50',
+      currencyCode: 'RUB',
+      provider: 'test',
+      status: 'failed',
+      version: '2',
+    };
+    await refunds.observe(failed);
+    await refunds.observe(failed);
+    expect((await adminQueries.detail(order.uuid)).management).toMatchObject({
+      refundDueAmount: '125.50',
+      refundPendingAmount: '0.00',
+      inProcess: false,
+    });
+    await manage(order.uuid, 'refund');
+    await managementTick(3);
+    expect((await adminQueries.detail(order.uuid)).management).toMatchObject({
+      refundedAmount: '125.50',
+      refundDueAmount: '0.00',
+      inProcess: false,
+    });
+    await expect(manage(order.uuid, 'refund')).rejects.toThrow('no outstanding');
+    expect(payments.refund).toHaveBeenCalledTimes(2);
+    expect(payments.refund.mock.calls[0][0].refundUuid).not.toBe(payments.refund.mock.calls[1][0].refundUuid);
+  });
+
+  it('settles accepted/refused units at fulfillment, then separates return refund from physical restock', async () => {
+    const order = await accepted(true),
+      recordUuid = fixture.input.items[0].recordUuid;
+    await manage(order.uuid, 'fulfill', [{ recordUuid, quantity: 1 }]);
+    await managementTick(3);
+    expect(commerce.settle.mock.calls[0][0].items).toEqual([
+      { recordUuid, acceptedQuantity: 1, releasedQuantity: 1 },
+    ]);
+    const completed = await adminQueries.detail(order.uuid);
+    expect(completed.status).toBe('completed');
+    expect(completed.management).toMatchObject({ currentTotal: '125.50', refundedAmount: '125.50' });
+    await manage(order.uuid, 'return', [{ recordUuid, quantity: 1 }]);
+    await managementTick(3);
+    const returned = await adminQueries.detail(order.uuid);
+    expect(returned.management).toMatchObject({ currentTotal: '0.00', refundedAmount: '251.00' });
+    expect(returned.management.items[0]).toMatchObject({
+      returnedQuantity: 1,
+      restockedQuantity: 0,
+      subtotal: '0.00',
+    });
+    expect(commerce.restock).not.toHaveBeenCalled();
+    await expect(manage(order.uuid, 'return', [{ recordUuid, quantity: 1 }])).rejects.toThrow('exceeds');
+    await manage(order.uuid, 'restock', [{ recordUuid, quantity: 1 }]);
+    await managementTick();
+    expect(commerce.restock).toHaveBeenCalledTimes(1);
+    await expect(manage(order.uuid, 'restock', [{ recordUuid, quantity: 1 }])).rejects.toThrow('exceeds');
+    expect((await queries.get(scope(order.uuid))).snapshot).toEqual(order.snapshot);
+  });
+
+  it('retries unknown Store effects using the same operation command and recovers expired claims', async () => {
+    const order = await accepted();
+    await manage(order.uuid, 'reduce', [{ recordUuid: fixture.input.items[0].recordUuid, quantity: 1 }]);
+    commerce.releaseItems.mockRejectedValueOnce(new BadGatewayException('Unknown outcome'));
+    await managementTick();
+    expect((await adminQueries.detail(order.uuid)).management).toMatchObject({
+      currentTotal: '251.00',
+      inProcess: true,
+    });
+    await managementTick();
+    expect(commerce.releaseItems.mock.calls[0][0]).toEqual(commerce.releaseItems.mock.calls[1][0]);
+    expect((await adminQueries.detail(order.uuid)).management).toMatchObject({
+      currentTotal: '125.50',
+      inProcess: false,
+    });
+  });
+
+  it('paginates admin orders using signed cursor with filter binding and supports indexed text search', async () => {
+    const first = await accepted();
+    fixture = data();
+    const second = await accepted();
+    const page = await adminQueries.list({ limit: 1 });
+    expect(page.items).toHaveLength(1);
+    expect(page.meta.nextToken).not.toBeNull();
+    const next = await adminQueries.list({ limit: 1, nextToken: page.meta.nextToken! });
+    expect(next.items).toHaveLength(1);
+    expect(next.items[0].uuid).not.toBe(page.items[0].uuid);
+    await expect(
+      adminQueries.list({ limit: 1, nextToken: page.meta.nextToken!, status: OrderStatus.PAID }),
+    ).rejects.toThrow();
+    const search = await adminQueries.list({ limit: 50, search: 'buyer' });
+    expect(search.items).toHaveLength(2);
+    const scoped = await adminQueries.list({ limit: 50, shopUuid: first.snapshot.shop.uuid });
+    expect(scoped.items.map((item) => item.uuid)).toEqual([first.uuid]);
+    expect(new Set([first.uuid, second.uuid]).size).toBe(2);
+  });
+  it('reclaims an abandoned manager lease and ignores its superseded acknowledgement', async () => {
+    const order = await accepted();
+    await manage(order.uuid, 'reduce', [{ recordUuid: fixture.input.items[0].recordUuid, quantity: 1 }]);
+    const old = (await managementWork.claim())!;
+    await db.query("UPDATE order_operation SET lease_until=now()-interval '1 second' WHERE uuid=$1", [
+      old.uuid,
+    ]);
+    const current = (await managementWork.claim())!;
+    await managementWork.stockApplied(old);
+    expect((await adminQueries.detail(order.uuid)).management.currentTotal).toBe('251.00');
+    await managementWork.retry(current);
+    await managementTick();
+    expect((await adminQueries.detail(order.uuid)).management).toMatchObject({
+      currentTotal: '125.50',
+      inProcess: false,
+    });
+  });
+  it('does not apply a stock correction until Store returns a validated successful result', async () => {
+    const order = await accepted();
+    await manage(order.uuid, 'reduce', [{ recordUuid: fixture.input.items[0].recordUuid, quantity: 1 }]);
+    commerce.releaseItems.mockResolvedValueOnce(undefined);
+    await managementTick();
+    expect((await adminQueries.detail(order.uuid)).management).toMatchObject({
+      currentTotal: '251.00',
+      inProcess: true,
+    });
+    await managementTick();
+    expect((await adminQueries.detail(order.uuid)).management).toMatchObject({
+      currentTotal: '125.50',
+      inProcess: false,
+    });
   });
 });

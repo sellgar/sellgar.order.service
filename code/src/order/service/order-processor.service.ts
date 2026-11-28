@@ -58,7 +58,7 @@ export class OrderProcessorService {
           commandId: order.payment_uuid,
           paymentUuid: order.payment_uuid,
           orderUuid: order.uuid,
-          amount: order.snapshot.itemsTotal,
+          amount: order.payment_amount ?? order.snapshot.itemsTotal,
           currencyCode: order.snapshot.currencyCode,
           email: order.email,
         });

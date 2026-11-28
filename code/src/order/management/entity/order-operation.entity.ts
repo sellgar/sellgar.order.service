@@ -1,0 +1,15 @@
+import { OrderOperationItemEntity } from './order-operation-item.entity';
+import { OrderOperationRow } from './order-operation-row.entity';
+
+export interface OrderOperationEntity {
+  uuid: string;
+  kind: OrderOperationRow['kind'];
+  status: OrderOperationRow['status'];
+  actorUuid: string;
+  reason: string;
+  amount: string;
+  items: OrderOperationItemEntity[];
+  createdAt: string;
+  updatedAt: string;
+  failureCode: string | null;
+}

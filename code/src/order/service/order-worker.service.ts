@@ -1,3 +1,4 @@
+import { OrderOperationProcessorService } from '../management/service/order-operation-processor.service';
 import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 
@@ -12,6 +13,7 @@ export class OrderWorkerService implements OnModuleInit, OnModuleDestroy {
   constructor(
     private readonly processor: OrderProcessorService,
     private readonly config: ConfigService,
+    private readonly management: OrderOperationProcessorService,
   ) {}
 
   onModuleInit(): void {
@@ -29,7 +31,9 @@ export class OrderWorkerService implements OnModuleInit, OnModuleDestroy {
     if (this.pending) return;
     this.pending = this.processor
       .runOnce()
-      .then(() => {})
+      .then(async () => {
+        await this.management.runOnce();
+      })
       .catch(() => {
         this.logger.warn('Order processing will retry from its saved step');
       })

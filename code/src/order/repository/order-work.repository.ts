@@ -74,7 +74,7 @@ export class OrderWorkRepository {
   expireDue(): Promise<void> {
     return this.source.transaction(async (manager) => {
       const [current]: OrderRow[] =
-        await manager.query(`SELECT * FROM orders WHERE status='ready' AND payment_due_at<=now()
+        await manager.query(`SELECT * FROM orders WHERE status='ready' AND management_busy=false AND payment_due_at<=now()
         ORDER BY payment_due_at,uuid FOR UPDATE SKIP LOCKED LIMIT 1`);
       if (!current) return;
       const status = this.states.transition(current.status, OrderEvent.EXPIRE, true);

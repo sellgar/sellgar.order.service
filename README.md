@@ -5,8 +5,9 @@
 провайдера; Cart хранит корзину. Order не копирует обновляемый каталог.
 
 Рабочая ветка — `development`, выпуск — `master`.
-Первый backend-этап реализован локально: draft → подтверждение → резерв → ready →
-тестовая оплата processing → paid. Gateway и пользовательские экраны пока не подключены.
+Путь оформления: draft → подтверждение → резерв → ready → тестовая оплата processing → paid.
+Публичный Client gateway и экраны Cart/Checkout/Order подключены. Банковского провайдера нет.
+Управление менеджером реализуется отдельными командами; его rollout и проверки описаны ниже.
 
 Правила разработки и границы: [AGENTS.md](AGENTS.md).
 
@@ -23,7 +24,7 @@
 У команды UUID `commandId` стабилен при retry; состояние читается через get.
 Draft создаётся из `{ownerUuid, shopUuid, cartUuid, items: [{recordUuid, quantity,
 expectedItemVersion}]}` без цен от клиента. Подтверждение передаёт `orderUuid` и
-email; возвращает объект `order` и `accessToken` персональной ссылки.
+email и обязательный международный phone; возвращает объект `order` и `accessToken` персональной ссылки.
 Pay принимает только scope, `orderUuid`, `commandId` и начинает отдельную попытку.
 
 Snapshot/цены не меняются при новых проекциях. Срок draft отсутствует; счёт ready
@@ -32,9 +33,24 @@ Snapshot/цены не меняются при новых проекциях. С
 
 Контракт и evidence: [docs/checkout.md](docs/checkout.md).
 
+## Управление заказами
+
+`order.admin.getAll/getByUuid` дают список с limit/nextToken и карточку менеджера.
+`reduce/cancel/fulfill/return/restock/refund` сохраняют причины и менеджера, проверяют
+expectedVersion/commandId и исполняют внешние эффекты долговечно. Исходный JSON не меняется;
+`management` показывает действующие количества, суммы и состояние денежных возвратов.
+Финальное исполнение списывает только принятое количество. Физический приход возврата —
+отдельная явная команда после согласованного возврата, а не следствие refund.
+
+Обязателен `PAGINATION_TOKEN_SECRET` из Secret `order-pagination/token-secret`.
+Новый management-контракт требует предварительного rollout Store/Payment, затем миграций
+Order и обновлённых consumers. Без запроса публикации сервисы/VM не меняются.
+Контракт: [docs/order-management-contract.md](docs/order-management-contract.md).
+Исполнение и проверки: [docs/order-management.md](docs/order-management.md).
+
 ## Доставка
 
 Docker targets `tests/application/migration`, Helm values и workflows подготовлены
 по общему контракту `delivery-v0.7.0`. Unit-тесты блокируют сборку и раскатку.
-Доступы платформы/GitHub и первый dev rollout ещё не выполнены.
+Первый dev rollout оформления ранее выполнен; новые management-изменения требуют отдельной публикации.
 Порядок подготовки и локальной проверки: [docs/deployment.md](docs/deployment.md).
