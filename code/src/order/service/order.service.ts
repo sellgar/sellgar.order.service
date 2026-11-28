@@ -68,6 +68,7 @@ export class OrderService {
       shopUuid: input.shopUuid,
       orderUuid: input.orderUuid,
       email: input.email,
+      phone: input.phone,
     };
     return this.commands.execute('order.confirm', input.commandId, intent, async (manager) => {
       const current = await this.queries.scoped(manager, input, true);
@@ -77,9 +78,9 @@ export class OrderService {
       const accessToken = randomBytes(32).toString('base64url');
       const [row] = queryRows<OrderRow>(
         await manager.query(
-          `UPDATE orders SET status=$2,step=$3,email=$4,access_token_hash=$5,version=version+1,updated_at=now()
+          `UPDATE orders SET status=$2,step=$3,email=$4,access_token_hash=$5,phone=$6,version=version+1,updated_at=now()
         WHERE uuid=$1 RETURNING *`,
-          [current.uuid, status, OrderStep.PREPARE_CART, input.email, accessTokenHash(accessToken)],
+          [current.uuid, status, OrderStep.PREPARE_CART, input.email, accessTokenHash(accessToken), input.phone],
         ),
       );
       await this.events.changed(manager, row);
@@ -92,9 +93,7 @@ export class OrderService {
     return this.commands.execute('order.pay', input.commandId, intent, async (manager) => {
       const current = await this.queries.scoped(manager, input, true);
       const status = this.states.transition(current.status, OrderEvent.PAY);
-      const [deadline] = await manager.query('SELECT $1::timestamptz <= now() AS due', [
-        current.payment_due_at,
-      ]);
+      const [deadline] = await manager.query('SELECT $1::timestamptz <= now() AS due', [current.payment_due_at]);
       if (deadline.due) throw new ConflictException('Order payment deadline has passed');
       const [row] = queryRows<OrderRow>(
         await manager.query(

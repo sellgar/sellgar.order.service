@@ -40,6 +40,7 @@ export class OrderQueryRepository {
       snapshotVersion: 1,
       snapshot: row.snapshot,
       email: row.email,
+      phone: row.phone,
       paymentUuid: row.payment_uuid,
       paymentProvider: row.payment_provider,
       paymentDueAt: row.payment_due_at?.toISOString() ?? null,

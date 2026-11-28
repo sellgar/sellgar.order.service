@@ -15,6 +15,7 @@ export interface OrderRow {
   command_ids: Record<OrderStep, string>;
   snapshot: OrderSelectionEntity;
   email: string | null;
+  phone: string | null;
   payment_uuid: string | null;
   payment_provider: string | null;
   payment_source_version: string;

@@ -82,7 +82,7 @@ describe('Order agreements and acceptance in PostgreSQL', () => {
     shopUuid: fixture.input.shopUuid,
   });
   const confirm = (uuid: string) =>
-    service.confirm({ ...scope(uuid), commandId: randomUUID(), email: 'buyer@example.org' });
+    service.confirm({ ...scope(uuid), commandId: randomUUID(), email: 'buyer@example.org', phone: '+79991234567' });
   const retryNow = async () => {
     await db.query('UPDATE orders SET next_attempt_at=now()');
   };
@@ -106,9 +106,7 @@ describe('Order agreements and acceptance in PostgreSQL', () => {
     } finally {
       await control.destroy();
     }
-    db = await new DataSource(
-      OrderDatabaseOptions.create({ ...env, ORDER_DATABASE_SCHEMA: schema }),
-    ).initialize();
+    db = await new DataSource(OrderDatabaseOptions.create({ ...env, ORDER_DATABASE_SCHEMA: schema })).initialize();
     await db.runMigrations();
     await db.undoLastMigration();
     await db.runMigrations();
@@ -192,9 +190,7 @@ describe('Order agreements and acceptance in PostgreSQL', () => {
 
   it('rejects a changed command and isolates orders by owner and shop', async () => {
     const order = await create();
-    await expect(service.createDraft({ ...fixture.input, ownerUuid: randomUUID() })).rejects.toThrow(
-      'another request',
-    );
+    await expect(service.createDraft({ ...fixture.input, ownerUuid: randomUUID() })).rejects.toThrow('another request');
     await expect(queries.get({ ...scope(order.uuid), ownerUuid: randomUUID() })).rejects.toThrow('not found');
     await expect(queries.get({ ...scope(order.uuid), shopUuid: randomUUID() })).rejects.toThrow('not found');
   });
@@ -202,22 +198,25 @@ describe('Order agreements and acceptance in PostgreSQL', () => {
   it('keeps the agreement immutable at the database boundary', async () => {
     const order = await create();
     await expect(
-      db.query("UPDATE orders SET snapshot=jsonb_set(snapshot,'{itemsTotal}','\"0.01\"') WHERE uuid=$1", [
-        order.uuid,
-      ]),
+      db.query("UPDATE orders SET snapshot=jsonb_set(snapshot,'{itemsTotal}','\"0.01\"') WHERE uuid=$1", [order.uuid]),
     ).rejects.toThrow('immutable');
     await confirm(order.uuid);
-    await expect(
-      db.query("UPDATE orders SET email='other@example.org' WHERE uuid=$1", [order.uuid]),
-    ).rejects.toThrow('immutable');
+    await expect(db.query("UPDATE orders SET email='other@example.org' WHERE uuid=$1", [order.uuid])).rejects.toThrow(
+      'immutable',
+    );
+    await expect(db.query("UPDATE orders SET phone='+79991234568' WHERE uuid=$1", [order.uuid])).rejects.toThrow(
+      'immutable',
+    );
     expect((await queries.get(scope(order.uuid))).snapshot.itemsTotal).toBe('251.00');
   });
 
   it('confirms once with email and a stable private link, without exposing its token in outbox', async () => {
     const order = await create();
-    const input = { ...scope(order.uuid), commandId: randomUUID(), email: 'buyer@example.org' };
+    const input = { ...scope(order.uuid), commandId: randomUUID(), email: 'buyer@example.org', phone: '+79991234567' };
     const [a, b] = await Promise.all([service.confirm(input), service.confirm(input)]);
     expect(a).toEqual(b);
+    expect(a.order.phone).toBe(input.phone);
+    expect((await queries.get(scope(order.uuid))).phone).toBe(input.phone);
     expect(a.accessToken).toMatch(/^[A-Za-z0-9_-]{43}$/);
     expect((await queries.linked(a.accessToken)).uuid).toBe(order.uuid);
     await expect(queries.linked('x'.repeat(43))).rejects.toThrow('not found');
@@ -225,6 +224,37 @@ describe('Order agreements and acceptance in PostgreSQL', () => {
     const [row] = await db.query('SELECT access_token_hash FROM orders WHERE uuid=$1', [order.uuid]);
     expect(row.access_token_hash).not.toBe(a.accessToken);
     expect(JSON.stringify(await db.query('SELECT payload FROM outbox_event'))).not.toContain(a.accessToken);
+    expect(JSON.stringify(await db.query('SELECT payload FROM outbox_event'))).not.toContain(input.phone);
+    await expect(service.confirm({ ...input, phone: '+79991234568' })).rejects.toThrow('another request');
+    await expect(db.undoLastMigration()).rejects.toThrow('Cannot remove existing order contacts');
+  });
+
+  it('preserves pre-migration agreements and cached responses without inventing a phone', async () => {
+    const order = await create();
+    await db.undoLastMigration();
+    await db.query(
+      `UPDATE orders SET status='confirming',step='prepare_cart',email='legacy@example.org',
+      access_token_hash=$2 WHERE uuid=$1`,
+      [order.uuid, randomUUID()],
+    );
+    await db.runMigrations();
+    expect((await queries.get(scope(order.uuid))).phone).toBeNull();
+    expect((await create()).phone).toBeNull();
+    await tick(2);
+    expect((await queries.get(scope(order.uuid))).status).toBe('ready');
+    expect((await queries.get(scope(order.uuid))).phone).toBeNull();
+  });
+
+  it('requires a phone when a new draft becomes confirmed at the database boundary', async () => {
+    const order = await create();
+    await expect(
+      db.query(
+        `UPDATE orders SET status='confirming',step='prepare_cart',email='buyer@example.org',
+      access_token_hash=$2 WHERE uuid=$1`,
+        [order.uuid, randomUUID()],
+      ),
+    ).rejects.toThrow('phone is required');
+    expect((await queries.get(scope(order.uuid))).status).toBe('draft');
   });
 
   it('prepares the selection then reserves and accepts with the saved price', async () => {
@@ -241,9 +271,7 @@ describe('Order agreements and acceptance in PostgreSQL', () => {
     ]);
     expect(JSON.stringify(commerce.reserve.mock.calls)).not.toContain('price');
     expect(Date.parse(result.paymentDueAt!) - Date.now()).toBeGreaterThan(86300000);
-    const [event] = await db.query(
-      "SELECT payload FROM outbox_event WHERE event_type='order.checkout.completed'",
-    );
+    const [event] = await db.query("SELECT payload FROM outbox_event WHERE event_type='order.checkout.completed'");
     expect(event.payload).toEqual({
       cartUuid: fixture.input.cartUuid,
       ownerUuid: fixture.input.ownerUuid,
@@ -261,9 +289,7 @@ describe('Order agreements and acceptance in PostgreSQL', () => {
     expect(commerce.release).toHaveBeenCalledTimes(1);
     expect(commerce.cancel).toHaveBeenCalledTimes(1);
     expect(
-      (
-        await db.query("SELECT count(*)::int n FROM outbox_event WHERE event_type='order.checkout.completed'")
-      )[0].n,
+      (await db.query("SELECT count(*)::int n FROM outbox_event WHERE event_type='order.checkout.completed'"))[0].n,
     ).toBe(0);
   });
 
@@ -397,9 +423,7 @@ describe('Order agreements and acceptance in PostgreSQL', () => {
     await db.query("UPDATE orders SET lease_until=now()-interval '1 second' WHERE uuid=$1", [order.uuid]);
     const current = (await work.claim())!;
     await work.apply(old, null, OrderStep.RESERVE_STOCK);
-    expect((await db.query('SELECT step FROM orders WHERE uuid=$1', [order.uuid]))[0].step).toBe(
-      'prepare_cart',
-    );
+    expect((await db.query('SELECT step FROM orders WHERE uuid=$1', [order.uuid]))[0].step).toBe('prepare_cart');
     await work.retry(current);
     await retryNow();
     const restarted = new OrderProcessorService(
@@ -452,9 +476,7 @@ describe('Order agreements and acceptance in PostgreSQL', () => {
     expect((await queries.get(scope(order.uuid))).status).toBe('ready');
     expect(commerce.reserve.mock.calls[0][0]).toEqual(commerce.reserve.mock.calls[1][0]);
     expect(
-      (
-        await db.query("SELECT count(*)::int n FROM outbox_event WHERE event_type='order.checkout.completed'")
-      )[0].n,
+      (await db.query("SELECT count(*)::int n FROM outbox_event WHERE event_type='order.checkout.completed'"))[0].n,
     ).toBe(1);
   });
 });

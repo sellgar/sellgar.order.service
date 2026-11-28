@@ -38,7 +38,7 @@ describe('Order input contracts', () => {
     await expect(check({ ...input, items: [{ ...input.items[0], quantity }] })).rejects.toThrow();
   });
 
-  it('requires a valid email at confirmation', async () => {
+  it('requires email and phone at confirmation and normalizes phone formatting', async () => {
     const input = {
       commandId: randomUUID(),
       orderUuid: randomUUID(),
@@ -47,10 +47,17 @@ describe('Order input contracts', () => {
     };
     await expect(pipe.transform(input, { type: 'body', metatype: ConfirmOrderDto })).rejects.toThrow();
     await expect(
-      pipe.transform({ ...input, email: 'wrong' }, { type: 'body', metatype: ConfirmOrderDto }),
+      pipe.transform({ ...input, email: 'wrong', phone: '+79991234567' }, { type: 'body', metatype: ConfirmOrderDto }),
     ).rejects.toThrow();
+    for (const phone of [undefined, '', 'not a phone', '12345'])
+      await expect(
+        pipe.transform({ ...input, email: 'buyer@example.org', phone }, { type: 'body', metatype: ConfirmOrderDto }),
+      ).rejects.toThrow();
     await expect(
-      pipe.transform({ ...input, email: 'buyer@example.org' }, { type: 'body', metatype: ConfirmOrderDto }),
-    ).resolves.toMatchObject({ email: 'buyer@example.org' });
+      pipe.transform(
+        { ...input, email: 'buyer@example.org', phone: ' +7 (999) 123-45-67 ' },
+        { type: 'body', metatype: ConfirmOrderDto },
+      ),
+    ).resolves.toMatchObject({ email: 'buyer@example.org', phone: '+79991234567' });
   });
 });

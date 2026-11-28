@@ -8,6 +8,7 @@ export interface OrderEntity {
   snapshotVersion: 1;
   snapshot: OrderSelectionEntity;
   email: string | null;
+  phone: string | null;
   paymentUuid: string | null;
   paymentProvider: string | null;
   paymentDueAt: string | null;
