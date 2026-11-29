@@ -5,6 +5,7 @@ import { DataSource, EntityManager } from 'typeorm';
 
 import { accessTokenHash } from '../../common/access-token-hash';
 import { GetOrderDto } from '../controller/dto/get-order.dto';
+import { GetExternalOrderDto } from '../controller/dto/get-external-order.dto';
 import { OrderEntity } from '../entity/order.entity';
 import { OrderRow } from '../entity/order-row.entity';
 
@@ -34,10 +35,20 @@ export class OrderQueryRepository {
     return this.view(row);
   }
 
+  async getByExternalUuid(scope: GetExternalOrderDto): Promise<OrderEntity> {
+    const [row]: OrderRow[] = await this.source.query(
+      'SELECT * FROM orders WHERE external_uuid=$1 AND owner_uuid=$2 AND shop_uuid=$3',
+      [scope.externalUuid, scope.ownerUuid, scope.shopUuid],
+    );
+    if (!row) throw new NotFoundException('Order not found');
+    return this.view(row);
+  }
+
   view(row: OrderRow): OrderEntity {
     return {
       management: orderManagementView(row),
       uuid: row.uuid,
+      externalUuid: row.external_uuid,
       version: row.version,
       status: row.status,
       snapshotVersion: 1,

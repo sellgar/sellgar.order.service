@@ -5,6 +5,7 @@ import { OrderSelectionEntity } from './order-selection.entity';
 
 export interface OrderRow {
   uuid: string;
+  external_uuid: string;
   owner_uuid: string;
   shop_uuid: string;
   cart_uuid: string;

@@ -8,6 +8,7 @@ import { ConfirmOrderDto } from './dto/confirm-order.dto';
 import { CreateDraftDto } from './dto/create-draft.dto';
 import { GetLinkedOrderDto } from './dto/get-linked-order.dto';
 import { GetOrderDto } from './dto/get-order.dto';
+import { GetExternalOrderDto } from './dto/get-external-order.dto';
 import { PayOrderDto } from './dto/pay-order.dto';
 
 @Controller()
@@ -36,6 +37,11 @@ export class OrderController {
   @MessagePattern({ cmd: 'order.getByAccessToken' })
   linked(@Payload() dto: GetLinkedOrderDto) {
     return this.queries.linked(dto.accessToken);
+  }
+
+  @MessagePattern({ cmd: 'order.getByExternalUuid' })
+  external(@Payload() dto: GetExternalOrderDto) {
+    return this.queries.getByExternalUuid(dto);
   }
 
   @MessagePattern({ cmd: 'order.pay' })

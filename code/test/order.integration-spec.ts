@@ -34,6 +34,7 @@ import { OrderService } from '../src/order/service/order.service';
 import { OrderConfirmationService } from '../src/order/service/order-confirmation.service';
 import { OrderEvent } from '../src/order/enum/order-event.enum';
 import { AddOrderPhone1795900000000 } from '../src/database/migrations/1795900000000-add-order-phone';
+import { OrderManagement1796000000000 } from '../src/database/migrations/1796000000000-order-management';
 import { OrderStep } from '../src/order/enum/order-step.enum';
 
 describe('Order agreements and acceptance in PostgreSQL', () => {
@@ -251,6 +252,88 @@ describe('Order agreements and acceptance in PostgreSQL', () => {
     }
   });
 
+  it('assigns stable public codes and scopes lookup to the owner and shop', async () => {
+    const order = await create();
+    expect(order.externalUuid).toMatch(
+      /^[0123456789ABCDEFGHJKMNPQRSTVWXYZ]{4}-[0123456789ABCDEFGHJKMNPQRSTVWXYZ]{4}$/,
+    );
+    expect((await create()).externalUuid).toBe(order.externalUuid);
+    const input = {
+      externalUuid: order.externalUuid,
+      ownerUuid: fixture.input.ownerUuid,
+      shopUuid: fixture.input.shopUuid,
+    };
+    expect((await queries.getByExternalUuid(input)).uuid).toBe(order.uuid);
+    for (const invalid of [
+      { ownerUuid: randomUUID() },
+      { shopUuid: randomUUID() },
+      { externalUuid: '0000-0000' },
+    ]) {
+      await expect(queries.getByExternalUuid({ ...input, ...invalid })).rejects.toThrow('not found');
+    }
+    await expect(
+      db.query("UPDATE orders SET external_uuid='0000-0000' WHERE uuid=$1", [order.uuid]),
+    ).rejects.toThrow('immutable');
+  });
+
+  it('retries a generated code collision without creating an extra order', async () => {
+    const existing = await create();
+    const [{ definition }] = await db.query(
+      "SELECT pg_get_functiondef('generate_order_external_uuid()'::regprocedure) AS definition",
+    );
+    try {
+      await db.query('CREATE SEQUENCE code_collision_attempt');
+      await db.query(`CREATE OR REPLACE FUNCTION generate_order_external_uuid() RETURNS text LANGUAGE plpgsql VOLATILE AS $$
+        BEGIN
+          IF nextval('code_collision_attempt')=1 THEN RETURN '${existing.externalUuid}'; END IF;
+          RETURN 'ABCD-2345';
+        END $$`);
+      const next = await service.createDraft({ ...fixture.input, commandId: randomUUID() });
+      expect(next.externalUuid).toBe('ABCD-2345');
+      expect(next.uuid).not.toBe(existing.uuid);
+      expect((await db.query('SELECT count(*)::int AS count FROM orders'))[0].count).toBe(2);
+      expect((await db.query('SELECT last_value FROM code_collision_attempt'))[0].last_value).toBe('2');
+    } finally {
+      await db.query(definition);
+      await db.query('DROP SEQUENCE code_collision_attempt');
+    }
+  });
+
+  it('backfills existing drafts and accepted orders, including cached replies, without changing agreements', async () => {
+    const draft = await create();
+    const secondInput = { ...fixture.input, commandId: randomUUID() };
+    const second = await service.createDraft(secondInput);
+    await db.undoLastMigration();
+    const confirmationInput = {
+      ...scope(second.uuid),
+      commandId: randomUUID(),
+      email: 'buyer@example.org',
+      phone: '+79991234567',
+    };
+    const confirmation = await service.beginConfirmation(confirmationInput);
+    await tick(2);
+    const [before] = await db.query('SELECT * FROM orders WHERE uuid=$1', [second.uuid]);
+    await db.runMigrations();
+    const [after] = await db.query('SELECT * FROM orders WHERE uuid=$1', [second.uuid]);
+    const { external_uuid, search_vector, ...unchanged } = after;
+    const { search_vector: previousSearch, ...previous } = before;
+    expect(unchanged).toEqual(previous);
+    expect(external_uuid).toMatch(
+      /^[0123456789ABCDEFGHJKMNPQRSTVWXYZ]{4}-[0123456789ABCDEFGHJKMNPQRSTVWXYZ]{4}$/,
+    );
+    expect((await queries.linked(confirmation.accessToken)).externalUuid).toBe(external_uuid);
+    expect((await service.beginConfirmation(confirmationInput)).order.externalUuid).toBe(external_uuid);
+    const first = await create();
+    expect(first.uuid).toBe(draft.uuid);
+    expect(first.externalUuid).not.toBe(external_uuid);
+    expect(first.externalUuid).toBe((await queries.get(scope(draft.uuid))).externalUuid);
+    for (const search of [external_uuid, external_uuid.replace('-', '').toLowerCase()]) {
+      expect((await adminQueries.list({ search, limit: 10 })).items.map((item) => item.uuid)).toContain(
+        second.uuid,
+      );
+    }
+  });
+
   it('saves one draft on concurrent retry and does not recalculate its price', async () => {
     const [a, b] = await Promise.all([create(), create()]);
     expect(a).toEqual(b);
@@ -323,6 +406,7 @@ describe('Order agreements and acceptance in PostgreSQL', () => {
 
   it('preserves pre-migration agreements and cached responses without inventing a phone', async () => {
     const order = await create();
+    await db.undoLastMigration();
     await db.undoLastMigration();
     await db.undoLastMigration();
     await db.query(
@@ -727,7 +811,13 @@ describe('Order agreements and acceptance in PostgreSQL', () => {
     expect(result.snapshot).toEqual(order.snapshot);
     expect(result.operations).toHaveLength(1);
     expect(commerce.release).toHaveBeenCalledTimes(1);
-    await expect(db.undoLastMigration()).rejects.toThrow('management history');
+    await expect(db.undoLastMigration()).rejects.toThrow('public identifiers');
+    const runner = db.createQueryRunner();
+    try {
+      await expect(new OrderManagement1796000000000().down(runner)).rejects.toThrow('management history');
+    } finally {
+      await runner.release();
+    }
   });
 
   it('reduces ready quantities and charges only current total without rewriting snapshot', async () => {

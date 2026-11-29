@@ -5,6 +5,7 @@ import { OrderSelectionEntity } from './order-selection.entity';
 export interface OrderEntity {
   management: OrderManagementEntity;
   uuid: string;
+  externalUuid: string;
   version: string;
   status: OrderStatus;
   snapshotVersion: 1;

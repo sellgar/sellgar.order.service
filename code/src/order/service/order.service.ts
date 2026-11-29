@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 
-import { ConflictException, Injectable } from '@nestjs/common';
+import { ConflictException, Injectable, ServiceUnavailableException } from '@nestjs/common';
 
 import { accessTokenHash } from '../../common/access-token-hash';
 import { queryRows } from '../../common/query-rows';
@@ -43,22 +43,26 @@ export class OrderService {
     };
     return this.commands.execute('order.draft.create', input.commandId, selection, async (manager) => {
       const snapshot = await this.snapshots.create(input, await this.commerce.preview(selection));
-      const [row]: OrderRow[] = await manager.query(
-        `INSERT INTO orders(uuid,owner_uuid,shop_uuid,cart_uuid,checkout_uuid,reservation_uuid,snapshot,command_ids)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *`,
-        [
-          randomUUID(),
-          input.ownerUuid,
-          input.shopUuid,
-          input.cartUuid,
-          randomUUID(),
-          randomUUID(),
-          JSON.stringify(snapshot),
-          JSON.stringify(Object.fromEntries(Object.values(OrderStep).map((step) => [step, randomUUID()]))),
-        ],
-      );
-      await this.events.changed(manager, row);
-      return this.queries.view(row);
+      for (let attempt = 0; attempt < 8; attempt++) {
+        const [row]: OrderRow[] = await manager.query(
+          `INSERT INTO orders(uuid,owner_uuid,shop_uuid,cart_uuid,checkout_uuid,reservation_uuid,snapshot,command_ids)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT (external_uuid) DO NOTHING RETURNING *`,
+          [
+            randomUUID(),
+            input.ownerUuid,
+            input.shopUuid,
+            input.cartUuid,
+            randomUUID(),
+            randomUUID(),
+            JSON.stringify(snapshot),
+            JSON.stringify(Object.fromEntries(Object.values(OrderStep).map((step) => [step, randomUUID()]))),
+          ],
+        );
+        if (!row) continue;
+        await this.events.changed(manager, row);
+        return this.queries.view(row);
+      }
+      throw new ServiceUnavailableException('Could not allocate an order reference; retry the same command');
     });
   }
 
