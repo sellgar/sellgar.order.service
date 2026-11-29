@@ -3,11 +3,11 @@ import { ConflictException, Injectable } from '@nestjs/common';
 import { moneyMinor, moneyString } from '../../../common/money';
 import { OrderRow } from '../../entity/order-row.entity';
 import { OrderStatus } from '../../enum/order-status.enum';
-import { OrderOperationPlan } from '../entity/order-operation-plan.entity';
 import { OrderOperationItemEntity } from '../entity/order-operation-item.entity';
+import { OrderOperationPlan } from '../entity/order-operation-plan.entity';
 import { OrderOperationRow } from '../entity/order-operation-row.entity';
-import { orderManagementView } from './order-management-view';
 import { OrderManagementStateMachine } from './order-management-state-machine';
+import { orderManagementView } from './order-management-view';
 
 @Injectable()
 export class OrderOperationPlanner {
@@ -17,8 +17,9 @@ export class OrderOperationPlanner {
     row: OrderRow,
     kind: OrderOperationRow['kind'],
     input: OrderOperationItemEntity[] = [],
+    actorType: OrderOperationRow['actor_type'] = 'staff',
   ): OrderOperationPlan {
-    this.states.assert(row, kind);
+    this.states.assert(row, kind, actorType);
     const next = structuredClone(row.item_state);
     if (new Set(input.map((item) => item.recordUuid)).size !== input.length)
       throw new ConflictException('Duplicate order item');

@@ -68,6 +68,16 @@ describe('Order management business rules', () => {
     order.management_busy = true;
     expect(() => planner.plan(order, 'cancel')).toThrow('processing');
   });
+  it('allows the customer to cancel only an unpaid ready order while staff may cancel a paid order', () => {
+    expect(planner.plan(fixture(), 'cancel', [], 'customer').status).toBe(OrderStatus.CANCELLED);
+    const paid = fixture(OrderStatus.PAID);
+    expect(() => planner.plan(paid, 'cancel', [], 'customer')).toThrow('unpaid ready');
+    expect(planner.plan(paid, 'cancel').amount).toBe('30.30');
+    const readyWithPayment = fixture();
+    readyWithPayment.paid_amount = '10.10';
+    expect(() => planner.plan(readyWithPayment, 'cancel', [], 'customer')).toThrow('unpaid ready');
+    expect(() => planner.plan(fixture(), 'reduce', [], 'customer')).toThrow('unpaid ready');
+  });
   it('requires approved returned units before physical receipt and prevents excess', () => {
     const order = fixture(OrderStatus.COMPLETED);
     order.item_state[0].fulfilledQuantity = 3;

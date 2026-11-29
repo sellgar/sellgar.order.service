@@ -8,6 +8,7 @@ export interface OrderOperationRow {
   kind: 'reduce' | 'cancel' | 'fulfill' | 'return' | 'restock' | 'refund';
   status: 'processing' | 'completed' | 'failed';
   actor_uuid: string;
+  actor_type: 'staff' | 'customer';
   reason: string;
   amount: string;
   items: OrderOperationItemEntity[];

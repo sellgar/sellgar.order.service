@@ -1,42 +1,44 @@
-import { OrderStatus } from '../src/order/enum/order-status.enum';
-import { CursorPagination } from '@sellgar/pagination';
-import { OrderAdminQueryRepository } from '../src/order/management/repository/order-admin-query.repository';
-import { OrderOperationWorkRepository } from '../src/order/management/repository/order-operation-work.repository';
-import { OrderAdminService } from '../src/order/management/service/order-admin.service';
-import { OrderManagementStateMachine } from '../src/order/management/service/order-management-state-machine';
-import { OrderOperationPlanner } from '../src/order/management/service/order-operation-planner';
-import { OrderOperationProcessorService } from '../src/order/management/service/order-operation-processor.service';
-import { RefundResultService } from '../src/integration/payment/refund-result.service';
-import { OrderOperationRow } from '../src/order/management/entity/order-operation-row.entity';
 import 'reflect-metadata';
 
-import { readFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { parseEnv } from 'node:util';
 
 import { BadGatewayException, ConflictException } from '@nestjs/common';
 import { OutboxWriter } from '@sellgar/outbox';
+import { CursorPagination } from '@sellgar/pagination';
 import { DataSource } from 'typeorm';
 
+import { AddOrderPhone1795900000000 } from '../src/database/migrations/1795900000000-add-order-phone';
+import { OrderManagement1796000000000 } from '../src/database/migrations/1796000000000-order-management';
+import { AddOrderExternalUuid1796100000000 } from '../src/database/migrations/1796100000000-add-order-external-uuid';
 import { OrderDatabaseOptions } from '../src/database/order-database.options';
 import { CommerceGateway } from '../src/integration/commerce/commerce.gateway';
 import { OrderEventsRepository } from '../src/integration/outbox/order-events.repository';
 import { ORDER_OUTBOX_OPTIONS } from '../src/integration/outbox/order-outbox.options';
-import { PaymentGateway } from '../src/integration/payment/payment.gateway';
 import { PaymentResultService } from '../src/integration/payment/payment-result.service';
+import { PaymentGateway } from '../src/integration/payment/payment.gateway';
+import { RefundResultService } from '../src/integration/payment/refund-result.service';
+import { OrderEvent } from '../src/order/enum/order-event.enum';
+import { OrderStatus } from '../src/order/enum/order-status.enum';
+import { OrderStep } from '../src/order/enum/order-step.enum';
+import { OrderOperationRow } from '../src/order/management/entity/order-operation-row.entity';
+import { OrderAdminQueryRepository } from '../src/order/management/repository/order-admin-query.repository';
+import { OrderOperationWorkRepository } from '../src/order/management/repository/order-operation-work.repository';
+import { OrderOperationRepository } from '../src/order/management/repository/order-operation.repository';
+import { OrderAdminService } from '../src/order/management/service/order-admin.service';
+import { OrderManagementStateMachine } from '../src/order/management/service/order-management-state-machine';
+import { OrderOperationPlanner } from '../src/order/management/service/order-operation-planner';
+import { OrderOperationProcessorService } from '../src/order/management/service/order-operation-processor.service';
 import { OrderCommandRepository } from '../src/order/repository/order-command.repository';
 import { OrderQueryRepository } from '../src/order/repository/order-query.repository';
 import { OrderWorkRepository } from '../src/order/repository/order-work.repository';
+import { OrderCancellationService } from '../src/order/service/order-cancellation.service';
+import { OrderConfirmationService } from '../src/order/service/order-confirmation.service';
 import { OrderProcessorService } from '../src/order/service/order-processor.service';
 import { OrderSnapshotFactory } from '../src/order/service/order-snapshot.factory';
 import { OrderStateMachine } from '../src/order/service/order-state-machine';
 import { OrderService } from '../src/order/service/order.service';
-import { OrderConfirmationService } from '../src/order/service/order-confirmation.service';
-import { OrderEvent } from '../src/order/enum/order-event.enum';
-import { AddOrderPhone1795900000000 } from '../src/database/migrations/1795900000000-add-order-phone';
-import { OrderManagement1796000000000 } from '../src/database/migrations/1796000000000-order-management';
-import { AddOrderExternalUuid1796100000000 } from '../src/database/migrations/1796100000000-add-order-external-uuid';
-import { OrderStep } from '../src/order/enum/order-step.enum';
 
 describe('Order agreements and acceptance in PostgreSQL', () => {
   const schema = `order_test_${randomUUID().replace(/-/g, '')}`;
@@ -49,6 +51,7 @@ describe('Order agreements and acceptance in PostgreSQL', () => {
   let paymentResults: PaymentResultService;
   const payments = { start: jest.fn(), refund: jest.fn(), getRefund: jest.fn() };
   let admin: OrderAdminService;
+  let cancellations: OrderCancellationService;
   let adminQueries: OrderAdminQueryRepository;
   let managementWork: OrderOperationWorkRepository;
   let managementProcessor: OrderOperationProcessorService;
@@ -120,6 +123,15 @@ describe('Order agreements and acceptance in PostgreSQL', () => {
     }
   };
 
+  async function rollbackThrough(name: string) {
+    while (true) {
+      const [latest] = await db.query('SELECT name FROM migrations ORDER BY timestamp DESC LIMIT 1');
+      if (!latest) throw new Error('Migration not found: ' + name);
+      await db.undoLastMigration();
+      if (latest.name === name) return;
+    }
+  }
+
   beforeAll(async () => {
     const envFile = process.env.ORDER_TEST_ENV_FILE;
     const env = { ...(envFile ? parseEnv(readFileSync(envFile, 'utf8')) : {}), ...process.env };
@@ -150,7 +162,13 @@ describe('Order agreements and acceptance in PostgreSQL', () => {
       new OrderCommandRepository(db),
       adminQueries,
       new OrderOperationPlanner(new OrderManagementStateMachine()),
-      events,
+      new OrderOperationRepository(events),
+    );
+    cancellations = new OrderCancellationService(
+      new OrderCommandRepository(db),
+      queries,
+      new OrderOperationPlanner(new OrderManagementStateMachine()),
+      new OrderOperationRepository(events),
     );
     managementWork = new OrderOperationWorkRepository(db, events);
     refunds = new RefundResultService(db, events);
@@ -304,8 +322,7 @@ describe('Order agreements and acceptance in PostgreSQL', () => {
     const draft = await create();
     const secondInput = { ...fixture.input, commandId: randomUUID() };
     const second = await service.createDraft(secondInput);
-    await db.undoLastMigration();
-    await db.undoLastMigration();
+    await rollbackThrough('AddOrderExternalUuid1796100000000');
     const confirmationInput = {
       ...scope(second.uuid),
       commandId: randomUUID(),
@@ -408,10 +425,7 @@ describe('Order agreements and acceptance in PostgreSQL', () => {
 
   it('preserves pre-migration agreements and cached responses without inventing a phone', async () => {
     const order = await create();
-    await db.undoLastMigration();
-    await db.undoLastMigration();
-    await db.undoLastMigration();
-    await db.undoLastMigration();
+    await rollbackThrough('AddOrderPhone1795900000000');
     await db.query(
       `UPDATE orders SET status='confirming',step='prepare_cart',email='legacy@example.org',
       access_token_hash=$2 WHERE uuid=$1`,
@@ -792,6 +806,81 @@ describe('Order agreements and acceptance in PostgreSQL', () => {
     }
   }
 
+  it('backfills staff actors in existing operation history and cached command responses', async () => {
+    const order = await accepted();
+    const commandId = randomUUID();
+    const input = {
+      orderUuid: order.uuid,
+      commandId,
+      expectedVersion: order.version,
+      actorUuid: randomUUID(),
+      reason: 'По просьбе покупателя',
+    };
+    const result = await admin.execute('cancel', input);
+    await db.undoLastMigration();
+    await db.runMigrations();
+    expect((await adminQueries.detail(order.uuid)).operations[0].actorType).toBe('staff');
+    expect(await admin.execute('cancel', input)).toEqual(result);
+  });
+
+  it('lets the customer cancel an unpaid order once and releases its reservation through the normal processor', async () => {
+    const order = await accepted();
+    const input = { ...scope(order.uuid), commandId: randomUUID(), expectedVersion: order.version };
+    const [first, retry] = await Promise.all([cancellations.cancel(input), cancellations.cancel(input)]);
+    expect(first).toEqual(retry);
+    expect(first.management.inProcess).toBe(true);
+    await expect(service.pay({ ...scope(order.uuid), commandId: randomUUID() })).rejects.toThrow(
+      'management',
+    );
+    await managementTick();
+    const result = await adminQueries.detail(order.uuid);
+    expect(result.status).toBe('cancelled');
+    expect(result.snapshot).toEqual(order.snapshot);
+    expect(result.externalUuid).toBe(order.externalUuid);
+    expect(result.management).toMatchObject({ currentTotal: '0.00', inProcess: false });
+    expect(result.operations).toHaveLength(1);
+    expect(result.operations[0]).toMatchObject({
+      kind: 'cancel',
+      actorType: 'customer',
+      actorUuid: fixture.input.ownerUuid,
+      reason: 'Отменено покупателем',
+    });
+    expect(commerce.release).toHaveBeenCalledTimes(1);
+    expect(payments.refund).not.toHaveBeenCalled();
+    await cancellations.cancel(input);
+    await managementTick();
+    expect(commerce.release).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects customer cancellation for another owner/shop, stale version, paid or processing order', async () => {
+    const order = await accepted();
+    const input = { ...scope(order.uuid), commandId: randomUUID(), expectedVersion: order.version };
+    for (const mismatch of [{ ownerUuid: randomUUID() }, { shopUuid: randomUUID() }]) {
+      await expect(cancellations.cancel({ ...input, ...mismatch })).rejects.toThrow('not found');
+    }
+    await expect(cancellations.cancel({ ...input, expectedVersion: '1' })).rejects.toThrow('version');
+    const processing = await service.pay({ ...scope(order.uuid), commandId: randomUUID() });
+    await expect(cancellations.cancel({ ...input, expectedVersion: processing.version })).rejects.toThrow(
+      'processing',
+    );
+    fixture = data();
+    const paid = await accepted(true);
+    await expect(
+      cancellations.cancel({ ...scope(paid.uuid), commandId: randomUUID(), expectedVersion: paid.version }),
+    ).rejects.toThrow('unpaid');
+    expect((await db.query('SELECT count(*)::int AS count FROM order_operation'))[0].count).toBe(0);
+  });
+
+  it('serializes payment against customer cancellation so only one can start', async () => {
+    const order = await accepted();
+    const results = await Promise.allSettled([
+      service.pay({ ...scope(order.uuid), commandId: randomUUID() }),
+      cancellations.cancel({ ...scope(order.uuid), commandId: randomUUID(), expectedVersion: order.version }),
+    ]);
+    expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
+    expect(results.filter((result) => result.status === 'rejected')).toHaveLength(1);
+  });
+
   it('cancels ready order once, preserves agreement and rejects stale/concurrent management', async () => {
     const order = await accepted();
     const request = {
@@ -947,7 +1036,7 @@ describe('Order agreements and acceptance in PostgreSQL', () => {
   });
 
   it('reindexes existing orders without matching technical IDs or product snapshots', async () => {
-    await db.undoLastMigration();
+    await rollbackThrough('LimitOrderSearchFields1796200000000');
     const rows = [
       { uuid: randomUUID(), externalUuid: '41JY-7W9A', ownerUuid: randomUUID(), cartUuid: randomUUID() },
       {

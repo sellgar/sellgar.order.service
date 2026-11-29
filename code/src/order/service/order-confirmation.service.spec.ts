@@ -7,6 +7,7 @@ import { OrderController } from '../controller/order.controller';
 import { OrderEntity } from '../entity/order.entity';
 import { OrderStatus } from '../enum/order-status.enum';
 import { OrderQueryRepository } from '../repository/order-query.repository';
+import { OrderCancellationService } from './order-cancellation.service';
 import { OrderConfirmationService } from './order-confirmation.service';
 import { OrderProcessorService } from './order-processor.service';
 import { OrderService } from './order.service';
@@ -49,6 +50,7 @@ describe('Public order confirmation', () => {
       service,
       repository,
       new OrderConfirmationService(service, repository, processor as unknown as OrderProcessorService),
+      { cancel: jest.fn() } as unknown as OrderCancellationService,
     );
   });
 

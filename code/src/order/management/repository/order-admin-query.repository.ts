@@ -61,6 +61,7 @@ export class OrderAdminQueryRepository {
         kind: operation.kind,
         status: operation.status,
         actorUuid: operation.actor_uuid,
+        actorType: operation.actor_type,
         reason: operation.reason,
         amount: operation.amount,
         items: operation.items,

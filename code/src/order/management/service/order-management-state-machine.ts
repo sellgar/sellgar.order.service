@@ -1,14 +1,24 @@
 import { ConflictException, Injectable } from '@nestjs/common';
 
+import { moneyMinor } from '../../../common/money';
 import { OrderRow } from '../../entity/order-row.entity';
 import { OrderStatus } from '../../enum/order-status.enum';
 import { OrderOperationRow } from '../entity/order-operation-row.entity';
 
 @Injectable()
 export class OrderManagementStateMachine {
-  assert(row: OrderRow, kind: OrderOperationRow['kind']): void {
+  assert(
+    row: OrderRow,
+    kind: OrderOperationRow['kind'],
+    actorType: OrderOperationRow['actor_type'] = 'staff',
+  ): void {
     if (row.management_busy || row.step !== null || row.status === OrderStatus.PROCESSING)
       throw new ConflictException('An order operation is processing');
+    if (
+      actorType === 'customer' &&
+      (kind !== 'cancel' || row.status !== OrderStatus.READY || moneyMinor(row.paid_amount) !== 0n)
+    )
+      throw new ConflictException('Only an unpaid ready order can be cancelled by its customer');
     const allowed =
       kind === 'reduce' || kind === 'cancel'
         ? [OrderStatus.READY, OrderStatus.PAID]
