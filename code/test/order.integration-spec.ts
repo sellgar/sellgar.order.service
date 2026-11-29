@@ -35,6 +35,7 @@ import { OrderConfirmationService } from '../src/order/service/order-confirmatio
 import { OrderEvent } from '../src/order/enum/order-event.enum';
 import { AddOrderPhone1795900000000 } from '../src/database/migrations/1795900000000-add-order-phone';
 import { OrderManagement1796000000000 } from '../src/database/migrations/1796000000000-order-management';
+import { AddOrderExternalUuid1796100000000 } from '../src/database/migrations/1796100000000-add-order-external-uuid';
 import { OrderStep } from '../src/order/enum/order-step.enum';
 
 describe('Order agreements and acceptance in PostgreSQL', () => {
@@ -304,6 +305,7 @@ describe('Order agreements and acceptance in PostgreSQL', () => {
     const secondInput = { ...fixture.input, commandId: randomUUID() };
     const second = await service.createDraft(secondInput);
     await db.undoLastMigration();
+    await db.undoLastMigration();
     const confirmationInput = {
       ...scope(second.uuid),
       commandId: randomUUID(),
@@ -406,6 +408,7 @@ describe('Order agreements and acceptance in PostgreSQL', () => {
 
   it('preserves pre-migration agreements and cached responses without inventing a phone', async () => {
     const order = await create();
+    await db.undoLastMigration();
     await db.undoLastMigration();
     await db.undoLastMigration();
     await db.undoLastMigration();
@@ -811,9 +814,11 @@ describe('Order agreements and acceptance in PostgreSQL', () => {
     expect(result.snapshot).toEqual(order.snapshot);
     expect(result.operations).toHaveLength(1);
     expect(commerce.release).toHaveBeenCalledTimes(1);
-    await expect(db.undoLastMigration()).rejects.toThrow('public identifiers');
     const runner = db.createQueryRunner();
     try {
+      await expect(new AddOrderExternalUuid1796100000000().down(runner)).rejects.toThrow(
+        'public identifiers',
+      );
       await expect(new OrderManagement1796000000000().down(runner)).rejects.toThrow('management history');
     } finally {
       await runner.release();
@@ -939,6 +944,65 @@ describe('Order agreements and acceptance in PostgreSQL', () => {
       currentTotal: '125.50',
       inProcess: false,
     });
+  });
+
+  it('reindexes existing orders without matching technical IDs or product snapshots', async () => {
+    await db.undoLastMigration();
+    const rows = [
+      { uuid: randomUUID(), externalUuid: '41JY-7W9A', ownerUuid: randomUUID(), cartUuid: randomUUID() },
+      {
+        uuid: '41000000-0000-4000-8000-000000000001',
+        externalUuid: 'Y3CT-M91H',
+        ownerUuid: '41000000-0000-4000-8000-000000000002',
+        cartUuid: '41000000-0000-4000-8000-000000000003',
+      },
+    ];
+    for (const row of rows) {
+      const snapshot = {
+        ...fixture.snapshot,
+        ownerUuid: row.ownerUuid,
+        cartUuid: row.cartUuid,
+        items: fixture.snapshot.items.map((item) => ({
+          ...item,
+          productName: 'Товар 41',
+          article: '41-SKU',
+        })),
+      };
+      await db.query(
+        `INSERT INTO orders(uuid,external_uuid,owner_uuid,shop_uuid,cart_uuid,checkout_uuid,reservation_uuid,snapshot,command_ids)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'{}')`,
+        [
+          row.uuid,
+          row.externalUuid,
+          row.ownerUuid,
+          fixture.input.shopUuid,
+          row.cartUuid,
+          randomUUID(),
+          randomUUID(),
+          JSON.stringify(snapshot),
+        ],
+      );
+    }
+    expect((await adminQueries.list({ limit: 50, search: '41' })).items).toHaveLength(2);
+    const before = await db.query("SELECT to_jsonb(o)-'search_vector' AS value FROM orders o ORDER BY uuid");
+    await db.runMigrations();
+    expect(await db.query("SELECT to_jsonb(o)-'search_vector' AS value FROM orders o ORDER BY uuid")).toEqual(
+      before,
+    );
+    for (const search of ['41', '41jy-7w9a', '41jy7w9a']) {
+      const page = await adminQueries.list({ limit: 50, search });
+      expect(page.items.map((item) => item.externalUuid)).toEqual(['41JY-7W9A']);
+    }
+    expect((await adminQueries.list({ limit: 50, search: 'Товар' })).items).toHaveLength(0);
+  });
+
+  it('keeps email and phone searchable', async () => {
+    const order = await accepted();
+    for (const search of ['buyer', 'buyer@example.org', '+79991234567', '79991234567']) {
+      expect((await adminQueries.list({ limit: 50, search })).items.map((item) => item.uuid)).toEqual([
+        order.uuid,
+      ]);
+    }
   });
 
   it('paginates admin orders using signed cursor with filter binding and supports indexed text search', async () => {

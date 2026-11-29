@@ -60,3 +60,8 @@
   `PAGINATION_TOKEN_SECRET` обязателен. Helm ссылается на `order-pagination/token-secret`.
 - rollout: Store migration/application → Payment refund contract → Order migration/application
   (с заранее созданным pagination Secret) → gateways/UI. Только по запросу публикации.
+
+- Admin search индексирует только `external_uuid` (с дефисом и без), `phone`
+  (с `+` и без) и `email`. Внутренний UUID заказа и JSON snapshot в полнотекстовом
+  поиске не участвуют. Изменение выражения `search_vector` выполняется новой
+  миграцией с пересборкой GIN-индекса, включая существующие строки.
