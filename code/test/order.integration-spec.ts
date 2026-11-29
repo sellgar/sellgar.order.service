@@ -31,6 +31,7 @@ import { OrderProcessorService } from '../src/order/service/order-processor.serv
 import { OrderSnapshotFactory } from '../src/order/service/order-snapshot.factory';
 import { OrderStateMachine } from '../src/order/service/order-state-machine';
 import { OrderService } from '../src/order/service/order.service';
+import { OrderConfirmationService } from '../src/order/service/order-confirmation.service';
 import { OrderEvent } from '../src/order/enum/order-event.enum';
 import { AddOrderPhone1795900000000 } from '../src/database/migrations/1795900000000-add-order-phone';
 import { OrderStep } from '../src/order/enum/order-step.enum';
@@ -101,7 +102,7 @@ describe('Order agreements and acceptance in PostgreSQL', () => {
     shopUuid: fixture.input.shopUuid,
   });
   const confirm = (uuid: string) =>
-    service.confirm({
+    service.beginConfirmation({
       ...scope(uuid),
       commandId: randomUUID(),
       email: 'buyer@example.org',
@@ -287,7 +288,7 @@ describe('Order agreements and acceptance in PostgreSQL', () => {
     expect((await queries.get(scope(order.uuid))).snapshot.itemsTotal).toBe('251.00');
   });
 
-  it('confirms once with email and a stable private link, without exposing its token in outbox', async () => {
+  it('persists one confirmation intent with a stable internal key, without exposing it in outbox', async () => {
     const order = await create();
     const input = {
       ...scope(order.uuid),
@@ -295,19 +296,21 @@ describe('Order agreements and acceptance in PostgreSQL', () => {
       email: 'buyer@example.org',
       phone: '+79991234567',
     };
-    const [a, b] = await Promise.all([service.confirm(input), service.confirm(input)]);
+    const [a, b] = await Promise.all([service.beginConfirmation(input), service.beginConfirmation(input)]);
     expect(a).toEqual(b);
     expect(a.order.phone).toBe(input.phone);
     expect((await queries.get(scope(order.uuid))).phone).toBe(input.phone);
     expect(a.accessToken).toMatch(/^[A-Za-z0-9_-]{43}$/);
-    expect((await queries.linked(a.accessToken)).uuid).toBe(order.uuid);
+    await expect(queries.linked(a.accessToken)).rejects.toThrow('not found');
     await expect(queries.linked('x'.repeat(43))).rejects.toThrow('not found');
-    await expect(service.confirm({ ...input, commandId: randomUUID() })).rejects.toThrow('already');
+    await expect(service.beginConfirmation({ ...input, commandId: randomUUID() })).rejects.toThrow('already');
     const [row] = await db.query('SELECT access_token_hash FROM orders WHERE uuid=$1', [order.uuid]);
     expect(row.access_token_hash).not.toBe(a.accessToken);
     expect(JSON.stringify(await db.query('SELECT payload FROM outbox_event'))).not.toContain(a.accessToken);
     expect(JSON.stringify(await db.query('SELECT payload FROM outbox_event'))).not.toContain(input.phone);
-    await expect(service.confirm({ ...input, phone: '+79991234568' })).rejects.toThrow('another request');
+    await expect(service.beginConfirmation({ ...input, phone: '+79991234568' })).rejects.toThrow(
+      'another request',
+    );
     const runner = db.createQueryRunner();
     try {
       await expect(new AddOrderPhone1795900000000().down(runner)).rejects.toThrow(
@@ -370,6 +373,85 @@ describe('Order agreements and acceptance in PostgreSQL', () => {
       shopUuid: fixture.input.shopUuid,
     });
     expect(await processor.runOnce()).toBe(false);
+  });
+
+  it('issues the payment link only after the full reservation; read, replay and pay do not reserve again', async () => {
+    const order = await create();
+    const confirmations = new OrderConfirmationService(service, queries, processor);
+    const input = {
+      ...scope(order.uuid),
+      commandId: randomUUID(),
+      email: 'buyer@example.org',
+      phone: '+79991234567',
+    };
+    const result = await confirmations.confirm(input);
+
+    expect(result.order.status).toBe('ready');
+    expect(result.order.paymentDueAt).not.toBeNull();
+    expect(commerce.prepare).toHaveBeenCalledTimes(1);
+    expect(commerce.reserve).toHaveBeenCalledTimes(1);
+    commerce.prepare.mockRejectedValue(new ConflictException('Cart changed after acceptance'));
+    commerce.reserve.mockRejectedValue(new ConflictException('No unreserved stock remains'));
+
+    expect(await confirmations.confirm(input)).toEqual(result);
+    expect((await queries.linked(result.accessToken)).status).toBe('ready');
+    expect((await service.pay({ ...scope(order.uuid), commandId: randomUUID() })).status).toBe('processing');
+    // The HTTP retry must not pick up a payment step through confirmation processing.
+    expect((await confirmations.confirm(input)).order.status).toBe('processing');
+    expect(payments.start).not.toHaveBeenCalled();
+    await processor.runOnce();
+    expect(payments.start).toHaveBeenCalledTimes(1);
+    expect(commerce.prepare).toHaveBeenCalledTimes(1);
+    expect(commerce.reserve).toHaveBeenCalledTimes(1);
+    expect(commerce.release).not.toHaveBeenCalled();
+  });
+
+  it('rejects unavailable stock on checkout without returning a link or completing the cart', async () => {
+    const order = await create();
+    commerce.reserve.mockRejectedValue(new ConflictException('Stock unavailable'));
+    const confirmations = new OrderConfirmationService(service, queries, processor);
+
+    await expect(
+      confirmations.confirm({
+        ...scope(order.uuid),
+        commandId: randomUUID(),
+        email: 'buyer@example.org',
+        phone: '+79991234567',
+      }),
+    ).rejects.toThrow('could not be accepted');
+    expect((await queries.get(scope(order.uuid))).status).toBe('rejected');
+    expect(commerce.cancel).toHaveBeenCalledTimes(1);
+    expect(
+      (
+        await db.query("SELECT count(*)::int n FROM outbox_event WHERE event_type='order.checkout.completed'")
+      )[0].n,
+    ).toBe(0);
+  });
+
+  it('does not issue a link for an unknown reserve result and resumes the same confirmation on retry', async () => {
+    const order = await create();
+    const confirmations = new OrderConfirmationService(service, queries, processor);
+    const input = {
+      ...scope(order.uuid),
+      commandId: randomUUID(),
+      email: 'buyer@example.org',
+      phone: '+79991234567',
+    };
+    commerce.reserve.mockRejectedValueOnce(new BadGatewayException('Result unknown'));
+
+    await expect(confirmations.confirm(input)).rejects.toThrow('confirmation is not finished');
+    expect((await queries.get(scope(order.uuid))).status).toBe('confirming');
+    const internal = await service.beginConfirmation(input);
+    await expect(queries.linked(internal.accessToken)).rejects.toThrow('not found');
+    await retryNow();
+    const accepted = await confirmations.confirm(input);
+
+    expect(accepted.order.status).toBe('ready');
+    expect(await confirmations.confirm(input)).toEqual(accepted);
+    expect(commerce.prepare).toHaveBeenCalledTimes(1);
+    expect(commerce.reserve).toHaveBeenCalledTimes(2);
+    expect(commerce.reserve.mock.calls[0][0]).toEqual(commerce.reserve.mock.calls[1][0]);
+    expect((await db.query('SELECT uuid FROM orders')).length).toBe(1);
   });
 
   it('releases a rejected reservation and cancels only its checkout', async () => {

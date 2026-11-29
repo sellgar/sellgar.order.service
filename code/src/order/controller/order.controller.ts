@@ -3,6 +3,7 @@ import { MessagePattern, Payload } from '@nestjs/microservices';
 
 import { OrderQueryRepository } from '../repository/order-query.repository';
 import { OrderService } from '../service/order.service';
+import { OrderConfirmationService } from '../service/order-confirmation.service';
 import { ConfirmOrderDto } from './dto/confirm-order.dto';
 import { CreateDraftDto } from './dto/create-draft.dto';
 import { GetLinkedOrderDto } from './dto/get-linked-order.dto';
@@ -14,6 +15,7 @@ export class OrderController {
   constructor(
     private readonly orders: OrderService,
     private readonly queries: OrderQueryRepository,
+    private readonly confirmations: OrderConfirmationService,
   ) {}
 
   @MessagePattern({ cmd: 'order.draft.create' })
@@ -23,7 +25,7 @@ export class OrderController {
 
   @MessagePattern({ cmd: 'order.confirm' })
   confirm(@Payload() dto: ConfirmOrderDto) {
-    return this.orders.confirm(dto);
+    return this.confirmations.confirm(dto);
   }
 
   @MessagePattern({ cmd: 'order.get' })

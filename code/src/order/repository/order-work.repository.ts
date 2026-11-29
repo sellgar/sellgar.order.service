@@ -21,10 +21,20 @@ export class OrderWorkRepository {
   ) {}
 
   claim(): Promise<OrderRow | null> {
+    return this.claimNext();
+  }
+
+  claimConfirmation(orderUuid: string): Promise<OrderRow | null> {
+    return this.claimNext(orderUuid);
+  }
+
+  private claimNext(orderUuid?: string): Promise<OrderRow | null> {
     return this.source.transaction(async (manager) => {
       const [row]: OrderRow[] = await manager.query(
         `SELECT * FROM orders WHERE step IS NOT NULL AND next_attempt_at<=now()
+        AND ($1::uuid IS NULL OR (uuid=$1 AND status IN ('confirming','rejecting')))
         AND (lease_until IS NULL OR lease_until<=now()) ORDER BY next_attempt_at,uuid FOR UPDATE SKIP LOCKED LIMIT 1`,
+        [orderUuid ?? null],
       );
       if (!row) return null;
       const [claimed] = queryRows<OrderRow>(

@@ -20,7 +20,14 @@ export class OrderProcessorService {
 
   async runOnce(): Promise<boolean> {
     await this.work.expireDue();
-    const order = await this.work.claim();
+    return this.process(await this.work.claim());
+  }
+
+  async runConfirmation(orderUuid: string): Promise<boolean> {
+    return this.process(await this.work.claimConfirmation(orderUuid));
+  }
+
+  private async process(order: OrderRow | null): Promise<boolean> {
     if (!order) return false;
     try {
       await this.step(order);

@@ -31,6 +31,7 @@ import { OrderSnapshotFactory } from './order/service/order-snapshot.factory';
 import { OrderStateMachine } from './order/service/order-state-machine';
 import { OrderWorkerService } from './order/service/order-worker.service';
 import { OrderService } from './order/service/order.service';
+import { OrderConfirmationService } from './order/service/order-confirmation.service';
 
 const clients = [
   { name: 'ORDER_CART_CLIENT', queue: 'AMQP_CART_SRV_COMMAND_QUEUE' },
@@ -101,6 +102,7 @@ const clients = [
     OrderStateMachine,
     OrderWorkerService,
     OrderService,
+    OrderConfirmationService,
     PaymentGateway,
     PaymentResultService,
   ],

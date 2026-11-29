@@ -26,9 +26,10 @@ export class OrderQueryRepository {
   }
 
   async linked(accessToken: string): Promise<OrderEntity> {
-    const [row]: OrderRow[] = await this.source.query('SELECT * FROM orders WHERE access_token_hash=$1', [
-      accessTokenHash(accessToken),
-    ]);
+    const [row]: OrderRow[] = await this.source.query(
+      'SELECT * FROM orders WHERE access_token_hash=$1 AND payment_due_at IS NOT NULL',
+      [accessTokenHash(accessToken)],
+    );
     if (!row) throw new NotFoundException('Order not found');
     return this.view(row);
   }

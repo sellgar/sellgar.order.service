@@ -62,7 +62,7 @@ export class OrderService {
     });
   }
 
-  confirm(input: ConfirmOrderDto) {
+  beginConfirmation(input: ConfirmOrderDto) {
     const intent = {
       ownerUuid: input.ownerUuid,
       shopUuid: input.shopUuid,
