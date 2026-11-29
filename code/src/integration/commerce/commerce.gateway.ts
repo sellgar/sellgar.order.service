@@ -31,6 +31,10 @@ export class CommerceGateway {
     return this.request(this.store, 'store.reservation.releaseItems', input);
   }
 
+  adjust(input: object): Promise<unknown> {
+    return this.request(this.store, 'store.reservation.adjust', input);
+  }
+
   settle(input: object): Promise<unknown> {
     return this.request(this.store, 'store.reservation.settle', input);
   }

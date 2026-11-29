@@ -100,15 +100,20 @@ export class OrderService {
   }
 
   pay(input: PayOrderDto) {
-    const intent = { orderUuid: input.orderUuid, ownerUuid: input.ownerUuid, shopUuid: input.shopUuid };
+    const intent = {
+      orderUuid: input.orderUuid,
+      ownerUuid: input.ownerUuid,
+      shopUuid: input.shopUuid,
+      expectedVersion: input.expectedVersion,
+    };
     return this.commands.execute('order.pay', input.commandId, intent, async (manager) => {
       const current = await this.queries.scoped(manager, input, true);
-      if (current.management_busy) throw new ConflictException('Order management is processing');
-      const status = this.states.transition(current.status, OrderEvent.PAY);
+      if (current.version !== input.expectedVersion)
+        throw new ConflictException('Order version conflict; refresh the order');
       const [deadline] = await manager.query('SELECT $1::timestamptz <= now() AS due', [
         current.payment_due_at,
       ]);
-      if (deadline.due) throw new ConflictException('Order payment deadline has passed');
+      const status = this.states.beginPayment(current, deadline.due !== false);
       const [row] = queryRows<OrderRow>(
         await manager.query(
           `UPDATE orders SET status=$2,step=$3,payment_uuid=$4,

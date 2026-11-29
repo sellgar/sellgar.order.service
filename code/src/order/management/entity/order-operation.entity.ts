@@ -6,6 +6,7 @@ export interface OrderOperationEntity {
   kind: OrderOperationRow['kind'];
   status: OrderOperationRow['status'];
   actorUuid: string;
+  actorType: OrderOperationRow['actor_type'];
   reason: string;
   amount: string;
   items: OrderOperationItemEntity[];

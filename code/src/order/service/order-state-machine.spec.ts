@@ -1,9 +1,18 @@
+import { OrderRow } from '../entity/order-row.entity';
 import { OrderEvent } from '../enum/order-event.enum';
 import { OrderStatus } from '../enum/order-status.enum';
 import { OrderStateMachine } from './order-state-machine';
 
 describe('Order FSM', () => {
   const machine = new OrderStateMachine();
+
+  it('starts payment only when ready, available and within its deadline', () => {
+    const row = { status: OrderStatus.READY, step: null, management_busy: false } as OrderRow;
+    expect(machine.beginPayment(row, false)).toBe(OrderStatus.PROCESSING);
+    expect(() => machine.beginPayment(row, true)).toThrow('deadline');
+    expect(() => machine.beginPayment({ ...row, management_busy: true }, false)).toThrow('processing');
+    expect(() => machine.beginPayment({ ...row, status: OrderStatus.PAID }, false)).toThrow('not allowed');
+  });
 
   it.each([
     [OrderStatus.DRAFT, OrderEvent.CONFIRM, OrderStatus.CONFIRMING],

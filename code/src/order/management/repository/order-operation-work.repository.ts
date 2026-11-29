@@ -51,7 +51,9 @@ export class OrderOperationWorkRepository {
       const [next]: OrderRow[] = queryRows<OrderRow>(
         await manager.query(
           `UPDATE orders SET item_state=$2,current_total=$3,status=$4,
-        refund_pending_amount=refund_pending_amount+$5,management_busy=$6,version=version+1,updated_at=now() WHERE uuid=$1 RETURNING *`,
+        refund_pending_amount=refund_pending_amount+$5,management_busy=$6,
+        payment_due_at=CASE WHEN $7 THEN now()+interval '24 hours' ELSE payment_due_at END,
+        version=version+1,updated_at=now() WHERE uuid=$1 RETURNING *`,
           [
             order.uuid,
             JSON.stringify(operation.next_items),
@@ -59,6 +61,7 @@ export class OrderOperationWorkRepository {
             operation.next_status,
             operation.amount,
             refund,
+            operation.kind === 'adjust' && operation.next_status === 'ready',
           ],
         ),
       );

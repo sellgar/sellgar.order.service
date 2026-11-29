@@ -27,13 +27,29 @@ export class OrderOperationPlanner {
       if (
         !next.some((line) => line.recordUuid === item.recordUuid) ||
         !Number.isInteger(item.quantity) ||
-        item.quantity < 0
+        item.quantity < 0 ||
+        item.quantity > 2147483647
       )
         throw new ConflictException('Invalid order item');
     }
     let items: OrderOperationItemEntity[] = [];
     let status = row.status;
-    if (kind === 'cancel') {
+    if (kind === 'adjust') {
+      if (input.length !== next.length) throw new ConflictException('Adjustment must cover every order line');
+      if (
+        input.every(
+          (item) => next.find((line) => line.recordUuid === item.recordUuid)!.quantity === item.quantity,
+        )
+      )
+        throw new ConflictException('No order quantities were changed');
+      for (const item of input) {
+        const line = next.find((entry) => entry.recordUuid === item.recordUuid)!;
+        line.cancelledQuantity += Math.max(0, line.quantity - item.quantity);
+        line.quantity = item.quantity;
+      }
+      items = input;
+      if (!next.some((item) => item.quantity > 0)) status = OrderStatus.CANCELLED;
+    } else if (kind === 'cancel') {
       items = next
         .filter((item) => item.quantity > 0)
         .map((item) => ({ recordUuid: item.recordUuid, quantity: item.quantity }));
@@ -78,6 +94,8 @@ export class OrderOperationPlanner {
       }
       items = input;
     }
+    if (next.some((item) => item.quantity + item.cancelledQuantity > 2147483647))
+      throw new ConflictException('Cumulative reserved quantity exceeds the supported limit');
     const total = next.reduce(
       (sum, item) =>
         sum +
@@ -87,6 +105,7 @@ export class OrderOperationPlanner {
           BigInt(item.quantity - item.returnedQuantity),
       0n,
     );
+    if (total > 99999999999999n) throw new ConflictException('Order total exceeds the supported amount');
     const amount =
       kind === 'refund'
         ? orderManagementView(row).refundDueAmount

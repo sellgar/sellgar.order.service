@@ -20,15 +20,21 @@ export class OrderManagementStateMachine {
     )
       throw new ConflictException('Only an unpaid ready order can be cancelled by its customer');
     const allowed =
-      kind === 'reduce' || kind === 'cancel'
-        ? [OrderStatus.READY, OrderStatus.PAID]
-        : kind === 'fulfill'
-          ? [OrderStatus.PAID]
-          : kind === 'return' || kind === 'restock'
-            ? [OrderStatus.COMPLETED]
-            : [OrderStatus.PAID, OrderStatus.CANCELLED, OrderStatus.COMPLETED];
+      kind === 'adjust'
+        ? [OrderStatus.READY]
+        : kind === 'cancel'
+          ? [OrderStatus.READY, OrderStatus.PAID]
+          : kind === 'reduce' || kind === 'fulfill'
+            ? [OrderStatus.PAID]
+            : kind === 'return' || kind === 'restock'
+              ? [OrderStatus.COMPLETED]
+              : [OrderStatus.PAID, OrderStatus.CANCELLED, OrderStatus.COMPLETED];
     if (!allowed.includes(row.status))
       throw new ConflictException('This action is not available for the order state');
+    if (kind === 'adjust' && moneyMinor(row.paid_amount) !== 0n)
+      throw new ConflictException('Only an unpaid order can be adjusted');
+    if (kind === 'adjust' && row.payment_due_at === null)
+      throw new ConflictException('The order payment deadline is missing');
     if (row.status === OrderStatus.READY && row.payment_due_at && row.payment_due_at.getTime() <= Date.now())
       throw new ConflictException('The payment deadline has passed');
   }

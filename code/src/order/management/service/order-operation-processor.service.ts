@@ -33,6 +33,8 @@ export class OrderOperationProcessorService {
           (operation.kind === 'reduce' && operation.next_status === 'cancelled')
         )
           result = await this.commerce.release(scope);
+        else if (operation.kind === 'adjust')
+          result = await this.commerce.adjust({ ...scope, items: operation.items });
         else if (operation.kind === 'reduce')
           result = await this.commerce.releaseItems({ ...scope, items: operation.items });
         else if (operation.kind === 'fulfill')
@@ -43,18 +45,18 @@ export class OrderOperationProcessorService {
               return {
                 recordUuid: item.recordUuid,
                 acceptedQuantity: next.fulfilledQuantity,
-                releasedQuantity: item.quantity - next.fulfilledQuantity,
+                releasedQuantity: next.cancelledQuantity,
               };
             }),
           });
         else if (operation.kind === 'restock')
           result = await this.commerce.restock({ ...scope, items: operation.items });
-        if (['cancel', 'reduce', 'fulfill', 'restock'].includes(operation.kind)) {
+        if (['adjust', 'cancel', 'reduce', 'fulfill', 'restock'].includes(operation.kind)) {
           const expectedStatus =
             operation.kind === 'cancel' ||
-            (operation.next_status === 'cancelled' && operation.kind === 'reduce')
+            (operation.next_status === 'cancelled' && ['adjust', 'reduce'].includes(operation.kind))
               ? 'released'
-              : operation.kind === 'reduce'
+              : operation.kind === 'reduce' || operation.kind === 'adjust'
                 ? 'active'
                 : 'settled';
           this.assertStock(result, order.uuid, order.shop_uuid, order.reservation_uuid, expectedStatus);

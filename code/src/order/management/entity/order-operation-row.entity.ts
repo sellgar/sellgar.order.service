@@ -5,7 +5,7 @@ import { OrderOperationItemEntity } from './order-operation-item.entity';
 export interface OrderOperationRow {
   uuid: string;
   order_uuid: string;
-  kind: 'reduce' | 'cancel' | 'fulfill' | 'return' | 'restock' | 'refund';
+  kind: 'adjust' | 'reduce' | 'cancel' | 'fulfill' | 'return' | 'restock' | 'refund';
   status: 'processing' | 'completed' | 'failed';
   actor_uuid: string;
   actor_type: 'staff' | 'customer';

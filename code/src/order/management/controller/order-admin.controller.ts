@@ -21,6 +21,9 @@ export class OrderAdminController {
   @MessagePattern({ cmd: 'order.admin.getByUuid' }) get(@Payload() input: AdminGetOrderDto) {
     return this.queries.detail(input.orderUuid);
   }
+  @MessagePattern({ cmd: 'order.admin.adjust' }) adjust(@Payload() input: AdminOrderItemsDto) {
+    return this.service.execute('adjust', input, input.items);
+  }
   @MessagePattern({ cmd: 'order.admin.reduce' }) reduce(@Payload() input: AdminOrderItemsDto) {
     return this.service.execute('reduce', input, input.items);
   }
