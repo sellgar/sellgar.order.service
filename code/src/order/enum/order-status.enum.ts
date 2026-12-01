@@ -6,6 +6,8 @@ export enum OrderStatus {
   PAID = 'paid',
   CANCELLED = 'cancelled',
   COMPLETED = 'completed',
+  PARTIALLY_RETURNED = 'partially_returned',
+  RETURNED = 'returned',
   REJECTING = 'rejecting',
   REJECTED = 'rejected',
   EXPIRING = 'expiring',

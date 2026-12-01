@@ -90,3 +90,9 @@
 - `order_operation.actor_type` различает `staff` и `customer`; для покупателя
   actorUuid берётся из проверенного ownerUuid. История и cached admin responses
   мигрируют с `staff`; публичный ответ не содержит историю и данные автора.
+
+- После оформления возврата FSM выставляет partially_returned или returned по
+  выданным/возвращённым количествам, до ответа Payment. Restock/refund не меняют
+  этот статус. Повторный return разрешён из partially_returned, но не returned.
+  Миграция OrderReturnStatus1796500000000 исправляет старые completed и активные
+  планы возврата; нулевая сумма не является признаком полного возврата.

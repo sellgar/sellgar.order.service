@@ -81,6 +81,7 @@ export class OrderOperationPlanner {
         throw new ConflictException('No order quantities were reduced');
       if (kind === 'fulfill') items = input;
     } else if (kind === 'return' || kind === 'restock') {
+      if (input.length === 0) throw new ConflictException('Return quantities are required');
       for (const item of input) {
         const line = next.find((entry) => entry.recordUuid === item.recordUuid)!;
         const available =
@@ -93,6 +94,7 @@ export class OrderOperationPlanner {
         else line.restockedQuantity += item.quantity;
       }
       items = input;
+      if (kind === 'return') status = this.states.afterReturn(next);
     }
     if (next.some((item) => item.quantity + item.cancelledQuantity > 2147483647))
       throw new ConflictException('Cumulative reserved quantity exceeds the supported limit');

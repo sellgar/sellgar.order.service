@@ -82,7 +82,22 @@ operations: [{ uuid, kind, status, actorUuid, actorType, reason, amount,
 
 Виды операций: `adjust/reduce/cancel/fulfill/return/restock/refund`.
 Состояния операции: `processing/completed/failed`.
-Основная FSM Order дополняется состояниями `cancelled/completed`.
+Основная FSM Order содержит `cancelled/completed/partially_returned/returned`.
+После исполнения `return` переводит `completed` в `partially_returned`, если
+вернули часть выданных единиц, либо в `returned`, если вернули все выданные.
+Следующий `return` разрешён из `partially_returned` и может завершить возврат.
+Отменённые/невыданные единицы и нулевая сумма не определяют полноту возврата.
+Статус сохраняется вместе с количествами до обращения к Payment; pending/failed
+refund его не откатывает. Restock и повторный refund сохраняют статус возврата.
+Из `returned` новый return, корректировка и исполнение запрещены.
+
+Миграция `OrderReturnStatus1796500000000` обновляет CHECK-ограничения и состояния
+старых `completed` по сохранённым returnedQuantity/fulfilledQuantity, увеличивая
+версию только изменённых заказов. Также исправляет next_status незавершённых
+операций, чтобы их повтор не вернул completed. Исходный snapshot, суммы,
+завершённая история операций и сохранённые ответы команд не переписываются.
+Перед миграцией/включением Order обновить валидаторы и UI обоих gateway и клиентов,
+принимающие новые состояния. Изменения проверяются в случайной тестовой схеме.
 Публичный gateway исключает `operations`, но валидирует и передаёт `management`.
 
 В истории `adjust` количества означают полный набор целевых количеств;

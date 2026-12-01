@@ -876,6 +876,8 @@ describe('Order agreements and acceptance in PostgreSQL', () => {
     await expect(cancellations.cancel({ ...input, expectedVersion: processing.version })).rejects.toThrow(
       'processing',
     );
+    // Finish this order's queued payment start before preparing another order.
+    await tick();
     fixture = data();
     const paid = await accepted(true);
     await expect(
@@ -1015,6 +1017,7 @@ describe('Order agreements and acceptance in PostgreSQL', () => {
     await managementTick();
     const returned = await adminQueries.detail(order.uuid);
     expect(returned.snapshot).toEqual(order.snapshot);
+    expect(returned.status).toBe('partially_returned');
     expect(returned.management).toMatchObject({
       currentTotal: '125.50',
       refundedAmount: '376.50',
@@ -1222,8 +1225,12 @@ describe('Order agreements and acceptance in PostgreSQL', () => {
     expect(completed.status).toBe('completed');
     expect(completed.management).toMatchObject({ currentTotal: '125.50', refundedAmount: '125.50' });
     await manage(order.uuid, 'return', [{ recordUuid, quantity: 1 }]);
-    await managementTick(3);
+    await managementTick();
+    expect((await adminQueries.detail(order.uuid)).status).toBe('returned');
+    expect((await adminQueries.detail(order.uuid)).management.refundPendingAmount).toBe('125.50');
+    await managementTick(2);
     const returned = await adminQueries.detail(order.uuid);
+    expect(returned.status).toBe('returned');
     expect(returned.management).toMatchObject({ currentTotal: '0.00', refundedAmount: '251.00' });
     expect(returned.management.items[0]).toMatchObject({
       returnedQuantity: 1,
@@ -1231,12 +1238,135 @@ describe('Order agreements and acceptance in PostgreSQL', () => {
       subtotal: '0.00',
     });
     expect(commerce.restock).not.toHaveBeenCalled();
-    await expect(manage(order.uuid, 'return', [{ recordUuid, quantity: 1 }])).rejects.toThrow('exceeds');
+    await expect(manage(order.uuid, 'return', [{ recordUuid, quantity: 1 }])).rejects.toThrow(
+      'not available',
+    );
     await manage(order.uuid, 'restock', [{ recordUuid, quantity: 1 }]);
     await managementTick();
     expect(commerce.restock).toHaveBeenCalledTimes(1);
     await expect(manage(order.uuid, 'restock', [{ recordUuid, quantity: 1 }])).rejects.toThrow('exceeds');
     expect((await queries.get(scope(order.uuid))).snapshot).toEqual(order.snapshot);
+  });
+
+  it('persists partial and full return before refund, preserves the status after a failed refund and permits retry/restock', async () => {
+    const order = await accepted(true);
+    const recordUuid = fixture.input.items[0].recordUuid;
+    await manage(order.uuid, 'fulfill', [{ recordUuid, quantity: 2 }]);
+    await managementTick();
+    const fulfilled = await adminQueries.detail(order.uuid);
+    const input = {
+      orderUuid: order.uuid,
+      commandId: randomUUID(),
+      expectedVersion: fulfilled.version,
+      actorUuid: randomUUID(),
+      reason: 'Возврат покупателя',
+    };
+    const items = [{ recordUuid, quantity: 1 }];
+    await admin.execute('return', input, items);
+    await admin.execute('return', input, items);
+    await managementTick();
+    const partial = await adminQueries.detail(order.uuid);
+    expect(partial.status).toBe('partially_returned');
+    expect(partial.management).toMatchObject({
+      currentTotal: '125.50',
+      refundPendingAmount: '125.50',
+      refundedAmount: '0.00',
+    });
+    expect(partial.management.items[0].returnedQuantity).toBe(1);
+    expect(
+      (await adminQueries.list({ limit: 50, status: OrderStatus.PARTIALLY_RETURNED })).items.map(
+        (item) => item.uuid,
+      ),
+    ).toEqual([order.uuid]);
+    expect((await queries.get(scope(order.uuid))).status).toBe('partially_returned');
+    const [event] = await db.query(
+      'SELECT payload FROM outbox_event WHERE aggregate_uuid=$1 ORDER BY aggregate_version DESC LIMIT 1',
+      [order.uuid],
+    );
+    expect(event.payload.status).toBe('partially_returned');
+    await managementTick(2);
+    await manage(order.uuid, 'return', [{ recordUuid, quantity: 1 }]);
+    await managementTick(2);
+    const full = await adminQueries.detail(order.uuid);
+    expect(full.status).toBe('returned');
+    const [operation] = await db.query(
+      "SELECT * FROM order_operation WHERE order_uuid=$1 AND status='processing'",
+      [order.uuid],
+    );
+    await refunds.observe({
+      refundUuid: operation.refund_uuid,
+      paymentUuid: order.paymentUuid,
+      orderUuid: order.uuid,
+      amount: '125.50',
+      currencyCode: 'RUB',
+      provider: 'test',
+      status: 'failed',
+      version: '2',
+    });
+    expect((await adminQueries.detail(order.uuid)).status).toBe('returned');
+    await manage(order.uuid, 'refund');
+    await managementTick(3);
+    await manage(order.uuid, 'restock', [{ recordUuid, quantity: 2 }]);
+    await managementTick();
+    const restocked = await adminQueries.detail(order.uuid);
+    expect(restocked.status).toBe('returned');
+    expect(restocked.management).toMatchObject({ refundedAmount: '251.00', refundDueAmount: '0.00' });
+    expect(restocked.management.items[0]).toMatchObject({ returnedQuantity: 2, restockedQuantity: 2 });
+    expect(
+      (await adminQueries.list({ limit: 50, status: OrderStatus.RETURNED })).items.map((item) => item.uuid),
+    ).toEqual([order.uuid]);
+    expect((await adminQueries.list({ limit: 50, status: OrderStatus.COMPLETED })).items).toHaveLength(0);
+    expect(restocked.snapshot).toEqual(order.snapshot);
+  });
+
+  it.each([1, 2])(
+    'migrates existing returns of %s units and pending plans without changing agreement or money',
+    async (quantity) => {
+      const order = await accepted(true);
+      const recordUuid = fixture.input.items[0].recordUuid;
+      await manage(order.uuid, 'fulfill', [{ recordUuid, quantity: 2 }]);
+      await managementTick();
+      await manage(order.uuid, 'return', [{ recordUuid, quantity }]);
+      await managementTick();
+      const before = await adminQueries.detail(order.uuid);
+      await rollbackThrough('OrderReturnStatus1796500000000');
+      expect((await adminQueries.detail(order.uuid)).status).toBe('completed');
+      expect(
+        (await db.query("SELECT next_status FROM order_operation WHERE status='processing'"))[0].next_status,
+      ).toBe('completed');
+      await db.runMigrations();
+      const after = await adminQueries.detail(order.uuid);
+      expect(after.status).toBe(quantity === 2 ? 'returned' : 'partially_returned');
+      expect(after.management).toEqual(before.management);
+      expect(after.snapshot).toEqual(before.snapshot);
+      expect(
+        (await db.query("SELECT next_status FROM order_operation WHERE status='processing'"))[0].next_status,
+      ).toBe(after.status);
+      await managementTick(2);
+      expect((await adminQueries.detail(order.uuid)).status).toBe(after.status);
+    },
+  );
+
+  it('migrates a saved return plan before its stock step and keeps unrelated completed orders unchanged', async () => {
+    const order = await accepted(true);
+    const recordUuid = fixture.input.items[0].recordUuid;
+    await manage(order.uuid, 'fulfill', [{ recordUuid, quantity: 2 }]);
+    await managementTick();
+    const before = await adminQueries.detail(order.uuid);
+    await db.undoLastMigration();
+    await db.runMigrations();
+    expect(await adminQueries.detail(order.uuid)).toEqual(before);
+    await manage(order.uuid, 'return', [{ recordUuid, quantity: 2 }]);
+    await rollbackThrough('OrderReturnStatus1796500000000');
+    await db.runMigrations();
+    expect((await adminQueries.detail(order.uuid)).status).toBe('completed');
+    expect(
+      (await db.query("SELECT next_status FROM order_operation WHERE status='processing'"))[0].next_status,
+    ).toBe('returned');
+    await managementTick();
+    expect((await adminQueries.detail(order.uuid)).status).toBe('returned');
+    await managementTick(2);
+    expect((await adminQueries.detail(order.uuid)).status).toBe('returned');
   });
 
   it('retries unknown Store effects using the same operation command and recovers expired claims', async () => {

@@ -128,6 +128,53 @@ describe('Order management business rules', () => {
     expect(() => planner.plan(readyWithPayment, 'cancel', [], 'customer')).toThrow('unpaid ready');
     expect(() => planner.plan(fixture(), 'reduce', [], 'customer')).toThrow('unpaid ready');
   });
+  it('moves from completed through partial to full return using fulfilled quantities', () => {
+    const order = fixture(OrderStatus.COMPLETED);
+    order.paid_amount = '30.30';
+    order.item_state[0].fulfilledQuantity = 3;
+    const recordUuid = order.item_state[0].recordUuid;
+    const partial = planner.plan(order, 'return', [{ recordUuid, quantity: 1 }]);
+    expect(partial.status).toBe('partially_returned');
+    expect(partial.total).toBe('20.20');
+    expect(partial.nextItems[0].restockedQuantity).toBe(0);
+    order.status = partial.status;
+    order.item_state = partial.nextItems;
+    order.current_total = partial.total;
+    order.refunded_amount = '10.10';
+    const full = planner.plan(order, 'return', [{ recordUuid, quantity: 2 }]);
+    expect(full.status).toBe('returned');
+    expect(full.total).toBe('0.00');
+    expect(full.amount).toBe('20.20');
+  });
+
+  it('does not use the money total or originally cancelled units to classify returns', () => {
+    const order = fixture(OrderStatus.COMPLETED);
+    order.current_total = '0.00';
+    order.snapshot.items[0].unitPrice.value = '0.00';
+    order.item_state[0].fulfilledQuantity = 2;
+    order.item_state[0].quantity = 2;
+    order.item_state[0].cancelledQuantity = 1;
+    const recordUuid = order.item_state[0].recordUuid;
+    expect(planner.plan(order, 'return', [{ recordUuid, quantity: 1 }]).status).toBe('partially_returned');
+    expect(planner.plan(order, 'return', [{ recordUuid, quantity: 2 }]).status).toBe('returned');
+  });
+
+  it.each(['partially_returned', 'returned'])('allows restock and refund without changing %s', (status) => {
+    const order = fixture(status as OrderStatus);
+    order.paid_amount = '30.30';
+    order.item_state[0].fulfilledQuantity = 3;
+    order.item_state[0].returnedQuantity = status === 'returned' ? 3 : 1;
+    order.current_total = status === 'returned' ? '0.00' : '20.20';
+    const recordUuid = order.item_state[0].recordUuid;
+    expect(planner.plan(order, 'restock', [{ recordUuid, quantity: 1 }]).status).toBe(status);
+    expect(planner.plan(order, 'refund').status).toBe(status);
+    for (const kind of ['adjust', 'reduce', 'cancel', 'fulfill'] as const) {
+      expect(() => planner.plan(order, kind)).toThrow('not available');
+    }
+    if (status === 'returned')
+      expect(() => planner.plan(order, 'return', [{ recordUuid, quantity: 1 }])).toThrow();
+  });
+
   it('requires approved returned units before physical receipt and prevents excess', () => {
     const order = fixture(OrderStatus.COMPLETED);
     order.item_state[0].fulfilledQuantity = 3;
@@ -138,5 +185,7 @@ describe('Order management business rules', () => {
       { recordUuid: order.item_state[0].recordUuid, quantity: 1 },
     ]);
     expect(result.nextItems[0]).toMatchObject({ returnedQuantity: 1, restockedQuantity: 0 });
+    expect(() => planner.plan(order, 'return', [])).toThrow('required');
+    expect(() => planner.plan(order, 'restock', [])).toThrow('required');
   });
 });
