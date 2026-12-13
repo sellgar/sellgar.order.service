@@ -42,6 +42,10 @@ export class OrderService {
         })),
     };
     return this.commands.execute('order.draft.create', input.commandId, selection, async (manager) => {
+      const [customer] = await manager.query('SELECT uuid FROM customer_account_snapshot WHERE uuid=$1', [
+        input.ownerUuid,
+      ]);
+      if (!customer) throw new ServiceUnavailableException('Customer projection is not synchronized');
       const snapshot = await this.snapshots.create(input, await this.commerce.preview(selection));
       for (let attempt = 0; attempt < 8; attempt++) {
         const [row]: OrderRow[] = await manager.query(
@@ -84,14 +88,7 @@ export class OrderService {
         await manager.query(
           `UPDATE orders SET status=$2,step=$3,email=$4,access_token_hash=$5,phone=$6,version=version+1,updated_at=now()
         WHERE uuid=$1 RETURNING *`,
-          [
-            current.uuid,
-            status,
-            OrderStep.PREPARE_CART,
-            input.email,
-            accessTokenHash(accessToken),
-            input.phone,
-          ],
+          [current.uuid, status, OrderStep.PREPARE_CART, input.email, accessTokenHash(accessToken), input.phone],
         ),
       );
       await this.events.changed(manager, row);
@@ -110,9 +107,7 @@ export class OrderService {
       const current = await this.queries.scoped(manager, input, true);
       if (current.version !== input.expectedVersion)
         throw new ConflictException('Order version conflict; refresh the order');
-      const [deadline] = await manager.query('SELECT $1::timestamptz <= now() AS due', [
-        current.payment_due_at,
-      ]);
+      const [deadline] = await manager.query('SELECT $1::timestamptz <= now() AS due', [current.payment_due_at]);
       const status = this.states.beginPayment(current, deadline.due !== false);
       const [row] = queryRows<OrderRow>(
         await manager.query(

@@ -5,6 +5,13 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import { OutboxModule } from '@sellgar/outbox';
 import { PaginationModule } from '@sellgar/pagination';
 
+import { IdentityProjectionRepository } from './integration/identity/identity-projection.repository';
+import { IdentityProjectionController } from './integration/identity/identity-projection.controller';
+import {
+  IdentityProjectionRecoveryService,
+  IDENTITY_PROJECTION_SOURCE,
+} from './integration/identity/identity-projection-recovery.service';
+
 import { OrderDatabaseOptions } from './database/order-database.options';
 import { HealthController } from './health/health.controller';
 import { CommerceGateway } from './integration/commerce/commerce.gateway';
@@ -36,6 +43,7 @@ import { OrderWorkerService } from './order/service/order-worker.service';
 import { OrderService } from './order/service/order.service';
 
 const clients = [
+  { name: IDENTITY_PROJECTION_SOURCE, queue: 'AMQP_IDENTITY_SRV_COMMAND_QUEUE' },
   { name: 'ORDER_CART_CLIENT', queue: 'AMQP_CART_SRV_COMMAND_QUEUE' },
   { name: 'ORDER_STORE_CLIENT', queue: 'AMQP_STORE_SRV_COMMAND_QUEUE' },
   { name: 'ORDER_PAYMENT_CLIENT', queue: 'AMQP_PAYMENT_SRV_COMMAND_QUEUE' },
@@ -80,6 +88,7 @@ const clients = [
     OutboxModule.forRoot(ORDER_OUTBOX_OPTIONS),
   ],
   controllers: [
+    IdentityProjectionController,
     OrderController,
     HealthController,
     PaymentEventsController,
@@ -87,6 +96,8 @@ const clients = [
     OrderAdminController,
   ],
   providers: [
+    IdentityProjectionRepository,
+    IdentityProjectionRecoveryService,
     RefundResultService,
     OrderAdminQueryRepository,
     OrderOperationWorkRepository,

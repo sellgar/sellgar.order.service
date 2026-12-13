@@ -4,6 +4,8 @@ import { NestFactory } from '@nestjs/core';
 import { MicroserviceOptions, Transport } from '@nestjs/microservices';
 import { connect } from 'amqplib';
 
+import { IdentityProjectionRecoveryService } from './integration/identity/identity-projection-recovery.service';
+
 import { AppModule } from './app.module';
 import { RpcHttpExceptionFilter } from './common/rpc-http-exception.filter';
 import { HealthController } from './health/health.controller';
@@ -54,9 +56,7 @@ export async function createOrderApplication() {
     { inheritAppConfig: true },
   );
   consumer.status.subscribe((status) =>
-    app
-      .get(HealthController)
-      .setConsumerConnected('commands', status === 'connected' || status === 'unblocked'),
+    app.get(HealthController).setConsumerConnected('commands', status === 'connected' || status === 'unblocked'),
   );
   const events = app.connectMicroservice<MicroserviceOptions>(
     {
@@ -75,11 +75,10 @@ export async function createOrderApplication() {
     { inheritAppConfig: true },
   );
   events.status.subscribe((status) =>
-    app
-      .get(HealthController)
-      .setConsumerConnected('events', status === 'connected' || status === 'unblocked'),
+    app.get(HealthController).setConsumerConnected('events', status === 'connected' || status === 'unblocked'),
   );
   await app.init();
   await app.startAllMicroservices();
+  app.get(IdentityProjectionRecoveryService).start();
   return app;
 }

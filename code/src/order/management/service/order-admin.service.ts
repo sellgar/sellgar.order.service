@@ -18,8 +18,8 @@ export class OrderAdminService {
     private readonly operations: OrderOperationRepository,
   ) {}
 
-  execute(kind: OrderOperationRow['kind'], input: AdminOrderDto, items: OrderOperationItemEntity[] = []) {
-    return this.commands.execute(
+  async execute(kind: OrderOperationRow['kind'], input: AdminOrderDto, items: OrderOperationItemEntity[] = []) {
+    const result = await this.commands.execute(
       'order.admin.' + kind,
       input.commandId,
       { ...input, items },
@@ -38,8 +38,9 @@ export class OrderAdminService {
           actorType: 'staff',
           reason: input.reason,
         });
-        return this.queries.detail(row.uuid, manager);
+        return this.queries.operationResult(row.uuid, manager);
       },
     );
+    return this.queries.withIdentity(result);
   }
 }
