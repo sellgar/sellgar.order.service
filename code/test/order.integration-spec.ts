@@ -96,7 +96,8 @@ describe('Order agreements and acceptance in PostgreSQL', () => {
           productName: 'Тарелка',
           variantName: 'Белая',
           article: 'PLATE',
-          imageUuid: null,
+          imageUuid: null as string | null,
+          imagePath: null as string | null,
           clarifications: ['250 мм'],
           unitPrice: { uuid: randomUUID(), value: '125.50', currencyCode: 'RUB' },
           subtotal: '251.00',
@@ -412,6 +413,26 @@ describe('Order agreements and acceptance in PostgreSQL', () => {
     expect((await queries.get(scope(a.uuid))).snapshot.items[0].unitPrice.value).toBe('125.50');
     expect(commerce.prepare).not.toHaveBeenCalled();
     expect(commerce.reserve).not.toHaveBeenCalled();
+  });
+
+  it('freezes the supplied image path in JSONB without consulting mutable projections on reads', async () => {
+    const imageUuid = randomUUID();
+    const path = `/images/${imageUuid}`;
+    fixture.snapshot.items[0].imageUuid = imageUuid;
+    fixture.snapshot.items[0].imagePath = path;
+    const order = await create();
+    const [{ snapshot }] = await db.query('SELECT snapshot FROM orders WHERE uuid=$1', [order.uuid]);
+    expect(snapshot.items[0].imagePath).toBe(path);
+    fixture.snapshot.items[0].imageUuid = randomUUID();
+    fixture.snapshot.items[0].imagePath = `/images/${fixture.snapshot.items[0].imageUuid}`;
+    commerce.preview.mockClear();
+    expect((await queries.get(scope(order.uuid))).snapshot.items[0].imagePath).toBe(path);
+    expect(commerce.preview).not.toHaveBeenCalled();
+    await expect(
+      db.query("UPDATE orders SET snapshot=jsonb_set(snapshot,'{items,0,imagePath}','null') WHERE uuid=$1", [
+        order.uuid,
+      ]),
+    ).rejects.toThrow('immutable');
   });
 
   it('rejects a changed command and isolates orders by owner and shop', async () => {

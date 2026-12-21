@@ -24,6 +24,7 @@ export class OrderItemEntity {
   @IsOptional() @IsString() article: string | null;
   @IsArray() @IsString({ each: true }) clarifications: string[];
   @IsOptional() @IsUUID() imageUuid: string | null;
+  @IsOptional() @IsString() @Matches(/^\/images\/[0-9a-f-]{36}$/i) imagePath?: string | null;
   @IsInt() @Min(1) @Max(2147483647) quantity: number;
   @IsString() @Matches(/^[1-9]\d*$/) expectedItemVersion: string;
   @IsDefined() @ValidateNested() @Type(() => OrderPriceEntity) unitPrice: OrderPriceEntity;

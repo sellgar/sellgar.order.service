@@ -28,7 +28,8 @@ describe('Order agreement snapshot', () => {
           variantName: 'Белый',
           article: null,
           clarifications: ['250 мм'],
-          imageUuid: null,
+          imageUuid: null as string | null,
+          imagePath: null as string | null | undefined,
           unitPrice: { uuid: randomUUID(), value: '0.10', currencyCode: 'RUB' },
           subtotal: '0.30',
         },
@@ -47,6 +48,35 @@ describe('Order agreement snapshot', () => {
     expect(snapshot.items[0].expectedItemVersion).toBe('1234567890123456789');
     expect(snapshot.items[0].clarifications).toEqual(['250 мм']);
   });
+
+  it('freezes the supplied public image path independently of mutable source metadata', async () => {
+    const { input, result } = fixture();
+    result.items[0].imageUuid = randomUUID();
+    const path = `/images/${randomUUID()}`;
+    result.items[0].imagePath = path;
+    const snapshot = await factory.create(input, result);
+    result.items[0].imagePath = `/images/${randomUUID()}`;
+    expect(snapshot.items[0].imagePath).toBe(path);
+  });
+
+  it('does not invent an image path when Cart did not supply one', async () => {
+    const { input, result } = fixture();
+    result.items[0].imageUuid = randomUUID();
+    expect((await factory.create(input, result)).items[0].imagePath).toBeNull();
+    delete result.items[0].imagePath;
+    expect((await factory.create(input, result)).items[0].imagePath).toBeNull();
+    result.items[0].imageUuid = null;
+    expect((await factory.create(input, result)).items[0].imagePath).toBeNull();
+  });
+
+  it.each(['https://other.test/images/a', '//other.test/a', '/images/../secret', '/images/a?token=x'])(
+    'rejects a non-CDN key %s',
+    async (path) => {
+      const { input, result } = fixture();
+      result.items[0].imagePath = path;
+      await expect(factory.create(input, result)).rejects.toThrow('contract');
+    },
+  );
 
   it('preserves precision for maximum account price and quantity', async () => {
     const { input, result } = fixture();

@@ -38,6 +38,7 @@ export class OrderSnapshotFactory {
       total += subtotal;
       item.article ??= null;
       item.imageUuid ??= null;
+      item.imagePath ??= null;
     }
     if (total !== BigInt(snapshot.itemsTotal.replace('.', '')))
       throw new BadGatewayException('Cart calculation total is inconsistent');
