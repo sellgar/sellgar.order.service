@@ -39,6 +39,22 @@ export class OrderSnapshotFactory {
       item.article ??= null;
       item.imageUuid ??= null;
       item.imagePath ??= null;
+      item.imageSource ??= null;
+      if (item.imagePath) {
+        const validS3 =
+          item.imageSource === 's3' &&
+          /^(?!.*(?:^|\/)\.{1,2}(?:\/|$))(?:images|files)\/[a-zA-Z0-9_.-]+(?:\/[a-zA-Z0-9_.-]+)*$/.test(
+            item.imagePath,
+          );
+        let validExternal = false;
+        if (item.imageSource === 'external') {
+          try {
+            const url = new URL(item.imagePath);
+            validExternal = ['https:', 'http:'].includes(url.protocol) && !url.username && !url.password;
+          } catch {}
+        }
+        if (!validS3 && !validExternal) throw new BadGatewayException('Cart image location is invalid');
+      } else if (item.imageSource) throw new BadGatewayException('Cart image source has no path');
     }
     if (total !== BigInt(snapshot.itemsTotal.replace('.', '')))
       throw new BadGatewayException('Cart calculation total is inconsistent');

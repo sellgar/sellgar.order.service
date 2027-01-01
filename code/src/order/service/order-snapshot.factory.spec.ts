@@ -30,6 +30,7 @@ describe('Order agreement snapshot', () => {
           clarifications: ['250 мм'],
           imageUuid: null as string | null,
           imagePath: null as string | null | undefined,
+          imageSource: null as 's3' | 'external' | null,
           unitPrice: { uuid: randomUUID(), value: '0.10', currencyCode: 'RUB' },
           subtotal: '0.30',
         },
@@ -52,11 +53,19 @@ describe('Order agreement snapshot', () => {
   it('freezes the supplied public image path independently of mutable source metadata', async () => {
     const { input, result } = fixture();
     result.items[0].imageUuid = randomUUID();
-    const path = `/images/${randomUUID()}`;
+    const path = `images/${randomUUID()}.webp`;
+    result.items[0].imageSource = 's3';
     result.items[0].imagePath = path;
     const snapshot = await factory.create(input, result);
     result.items[0].imagePath = `/images/${randomUUID()}`;
     expect(snapshot.items[0].imagePath).toBe(path);
+  });
+
+  it('accepts an explicit external image URL independently of File', async () => {
+    const { input, result } = fixture();
+    result.items[0].imageSource = 'external';
+    result.items[0].imagePath = 'https://images.example.test/picture.jpg';
+    expect((await factory.create(input, result)).items[0].imagePath).toBe(result.items[0].imagePath);
   });
 
   it('does not invent an image path when Cart did not supply one', async () => {
@@ -74,7 +83,8 @@ describe('Order agreement snapshot', () => {
     async (path) => {
       const { input, result } = fixture();
       result.items[0].imagePath = path;
-      await expect(factory.create(input, result)).rejects.toThrow('contract');
+      result.items[0].imageSource = 's3';
+      await expect(factory.create(input, result)).rejects.toThrow('image');
     },
   );
 
