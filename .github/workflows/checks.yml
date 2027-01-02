@@ -23,7 +23,7 @@ jobs:
 
   images:
     needs: unit
-    uses: sellgar/sellgar.infrastructure/.github/workflows/build-service.yml@delivery-v0.7.0
+    uses: sellgar/sellgar.infrastructure/.github/workflows/build-service.yml@delivery-v0.8.0
     permissions:
       contents: write
       packages: write
@@ -33,3 +33,16 @@ jobs:
       release-name: order-service
       migrations: true
       publish: ${{ github.event_name == 'push' }}
+
+  delivery:
+    needs: images
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/')
+    uses: sellgar/sellgar.infrastructure/.github/workflows/deliver-service.yml@delivery-v0.8.0
+    with:
+      environment: stage
+      namespace: sellgar-stage
+      release-name: order-service
+      source-revision: ${{ github.sha }}
+      chart-revision: ${{ needs.images.outputs.chart-revision }}
+      image-digest: ${{ needs.images.outputs.image-digest }}
+      migration-image-digest: ${{ needs.images.outputs.migration-image-digest }}
