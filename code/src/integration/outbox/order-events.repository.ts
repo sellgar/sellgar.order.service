@@ -11,9 +11,7 @@ export class OrderEventsRepository {
   async changed(manager: EntityManager, order: OrderRow): Promise<void> {
     await this.writer.add(manager, {
       eventType: `order.${order.status}`,
-      aggregateType: 'order',
-      aggregateId: order.uuid,
-      aggregateVersion: order.version,
+      schemaVersion: 1,
       payload: {
         orderUuid: order.uuid,
         ownerUuid: order.owner_uuid,
@@ -27,10 +25,13 @@ export class OrderEventsRepository {
   async checkoutCompleted(manager: EntityManager, order: OrderRow): Promise<void> {
     await this.writer.add(manager, {
       eventType: 'order.checkout.completed',
-      aggregateType: 'checkout',
-      aggregateId: order.checkout_uuid,
-      aggregateVersion: 1,
-      payload: { cartUuid: order.cart_uuid, ownerUuid: order.owner_uuid, shopUuid: order.shop_uuid },
+      schemaVersion: 1,
+      payload: {
+        checkoutUuid: order.checkout_uuid,
+        cartUuid: order.cart_uuid,
+        ownerUuid: order.owner_uuid,
+        shopUuid: order.shop_uuid,
+      },
     });
   }
 }

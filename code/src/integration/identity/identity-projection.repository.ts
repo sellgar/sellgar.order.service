@@ -5,7 +5,7 @@ import { validate } from 'class-validator';
 import { DataSource, EntityManager, In, Not } from 'typeorm';
 
 import { CustomerSnapshotDto } from './dto/customer-snapshot.dto';
-import { IdentityAccountEventDto } from './dto/identity-account-event.dto';
+import { EventEnvelope } from '@sellgar/outbox';
 import { StaffSnapshotDto } from './dto/staff-snapshot.dto';
 import { IdentityOwner } from './identity-owner.entity';
 import { CustomerAccountSnapshotModel } from './model/customer-account-snapshot.model';
@@ -19,74 +19,38 @@ type Snapshot = CustomerSnapshotDto | StaffSnapshotDto;
 export class IdentityProjectionRepository {
   constructor(@InjectDataSource() private readonly source: DataSource) {}
 
-  async apply(input: unknown): Promise<'processed' | 'ignored' | 'parked'> {
-    const event = await this.checked(IdentityAccountEventDto, input);
-    if (BigInt(event.aggregateVersion) > 9223372036854775807n)
-      throw new BadRequestException('Identity version exceeds bigint range');
-    if (event.eventType !== `identity.${event.aggregateType}.updated.v1`)
-      throw new BadRequestException('Identity event does not match its aggregate');
-    if (event.schemaVersion === 1) return this.parkLegacy(event);
+  async validate(event: EventEnvelope): Promise<void> {
+    if (event.producer !== 'identity_srv' || event.schemaVersion !== 3)
+      throw new BadRequestException('Unsupported Identity event contract');
     const payload = await this.snapshot(event.payload);
-    if (
-      event.aggregateType !== payload.realm ||
-      event.aggregateUuid !== payload.uuid ||
-      event.aggregateVersion !== payload.version
-    )
-      throw new BadRequestException('Identity event does not match its snapshot');
-    return this.source.transaction(async (manager) => {
-      await this.lock(manager, payload);
-      const [seen] = await manager.query('SELECT status FROM inbox_event WHERE event_uuid=$1', [event.eventUuid]);
-      if (seen?.status === 'processed' || seen?.status === 'ignored') return 'ignored';
-      const current = await this.version(manager, payload);
-      const status =
-        BigInt(payload.version) <= current
-          ? 'ignored'
-          : BigInt(payload.version) > current + 1n
-            ? 'parked'
-            : 'processed';
-      await manager.query(
-        `INSERT INTO inbox_event(event_uuid,producer,event_type,schema_version,aggregate_type,aggregate_uuid,aggregate_version,payload,status,attempts)
-        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,1) ON CONFLICT(event_uuid) DO UPDATE SET attempts=inbox_event.attempts+1,status=EXCLUDED.status`,
-        [
-          event.eventUuid,
-          event.producer,
-          event.eventType,
-          event.schemaVersion,
-          event.aggregateType,
-          event.aggregateUuid,
-          event.aggregateVersion,
-          JSON.stringify(payload),
-          status,
-        ],
-      );
-      if (status === 'parked') {
-        await manager.query(
-          `INSERT INTO sync_issue(event_uuid,reason,expected_version) VALUES($1,'version_gap',$2)
-          ON CONFLICT(event_uuid) DO NOTHING`,
-          [event.eventUuid, String(current + 1n)],
-        );
-      } else {
-        if (status === 'processed') await this.write(manager, payload);
-        await this.covered(manager, payload);
-        await manager.query('UPDATE inbox_event SET processed_at=now() WHERE event_uuid=$1', [event.eventUuid]);
-      }
-      return status;
-    });
+    if (event.eventType !== `identity.${payload.realm}.updated.v1`)
+      throw new BadRequestException('Identity event does not match its realm');
+  }
+
+  async apply(manager: EntityManager, event: EventEnvelope): Promise<void> {
+    const payload = await this.snapshot(event.payload);
+    await this.lock(manager, payload);
+    const current = await this.version(manager, payload);
+    if (BigInt(payload.version) > current + 1n)
+      throw new Error(`Identity projection version gap: expected ${current + 1n}`);
+    if (BigInt(payload.version) > current) await this.write(manager, payload);
   }
 
   async synchronize(input: unknown): Promise<void> {
     const payload = await this.snapshot(input);
     await this.source.transaction(async (manager) => {
       await this.lock(manager, payload);
-      if (BigInt(payload.version) >= (await this.version(manager, payload))) await this.write(manager, payload);
-      await this.covered(manager, payload);
+      if (BigInt(payload.version) >= (await this.version(manager, payload)))
+        await this.write(manager, payload);
     });
   }
 
   private async snapshot(input: unknown): Promise<Snapshot> {
     const realm = (input as { realm?: unknown } | null)?.realm;
     const payload: Snapshot =
-      realm === 'staff' ? await this.checked(StaffSnapshotDto, input) : await this.checked(CustomerSnapshotDto, input);
+      realm === 'staff'
+        ? await this.checked(StaffSnapshotDto, input)
+        : await this.checked(CustomerSnapshotDto, input);
     if (BigInt(payload.version) > 9223372036854775807n)
       throw new BadRequestException('Identity version exceeds bigint range');
     if (payload.profile && payload.profile.accountUuid !== payload.uuid)
@@ -155,55 +119,6 @@ export class IdentityProjectionRepository {
         },
         ['uuid'],
       );
-  }
-
-  private async parkLegacy(event: IdentityAccountEventDto): Promise<'ignored' | 'parked'> {
-    return this.source.transaction(async (manager) => {
-      const reference = { realm: event.aggregateType as Snapshot['realm'], uuid: event.aggregateUuid };
-      await manager.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [
-        `identity_srv:${reference.realm}:${reference.uuid}`,
-      ]);
-      const [seen] = await manager.query('SELECT status FROM inbox_event WHERE event_uuid=$1', [event.eventUuid]);
-      if (seen?.status === 'processed' || seen?.status === 'ignored') return 'ignored';
-      const current = await this.version(manager, reference);
-      const status = BigInt(event.aggregateVersion) <= current ? 'ignored' : 'parked';
-      await manager.query(
-        `INSERT INTO inbox_event(event_uuid,producer,event_type,schema_version,aggregate_type,aggregate_uuid,aggregate_version,payload,status)
-        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT(event_uuid) DO NOTHING`,
-        [
-          event.eventUuid,
-          event.producer,
-          event.eventType,
-          event.schemaVersion,
-          event.aggregateType,
-          event.aggregateUuid,
-          event.aggregateVersion,
-          JSON.stringify({ uuid: event.aggregateUuid, realm: event.aggregateType, version: event.aggregateVersion }),
-          status,
-        ],
-      );
-      if (status === 'parked')
-        await manager.query(
-          `INSERT INTO sync_issue(event_uuid,reason,expected_version)
-        VALUES($1,'snapshot_schema_upgrade',$2) ON CONFLICT(event_uuid) DO NOTHING`,
-          [event.eventUuid, String(current + 1n)],
-        );
-      return status;
-    });
-  }
-
-  private async covered(manager: EntityManager, payload: Snapshot): Promise<void> {
-    await manager.query(
-      `UPDATE sync_issue si SET resolved_at=now() FROM inbox_event ie
-      WHERE si.event_uuid=ie.event_uuid AND si.resolved_at IS NULL AND ie.producer='identity_srv'
-      AND ie.aggregate_type=$1 AND ie.aggregate_uuid=$2 AND ie.aggregate_version<=$3`,
-      [payload.realm, payload.uuid, payload.version],
-    );
-    await manager.query(
-      `UPDATE inbox_event SET status='ignored',processed_at=now()
-      WHERE producer='identity_srv' AND aggregate_type=$1 AND aggregate_uuid=$2 AND aggregate_version<=$3 AND status='parked'`,
-      [payload.realm, payload.uuid, payload.version],
-    );
   }
 
   async owners(manager: EntityManager, uuids: string[]): Promise<Map<string, IdentityOwner>> {

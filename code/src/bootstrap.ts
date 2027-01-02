@@ -2,7 +2,7 @@ import { ValidationPipe } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { NestFactory } from '@nestjs/core';
 import { MicroserviceOptions, Transport } from '@nestjs/microservices';
-import { connect } from 'amqplib';
+import { InboxHandlerRegistry, InboxReceiver, InboxRmqServer } from '@sellgar/outbox';
 
 import { IdentityProjectionRecoveryService } from './integration/identity/identity-projection-recovery.service';
 
@@ -25,17 +25,6 @@ export async function createOrderApplication() {
     },
   ];
   const eventQueue = config.getOrThrow<string>('AMQP_ORDER_SRV_EVENT_QUEUE');
-  const deadExchange = `${eventQueue}.dead.exchange`;
-  const broker = await connect(urls[0]);
-  try {
-    const channel = await broker.createChannel();
-    await channel.assertExchange(deadExchange, 'topic', { durable: true });
-    await channel.assertQueue(`${eventQueue}.dead`, { durable: true });
-    await channel.bindQueue(`${eventQueue}.dead`, deadExchange, '#');
-    await channel.close();
-  } finally {
-    await broker.close();
-  }
   const consumer = app.connectMicroservice<MicroserviceOptions>(
     {
       transport: Transport.RMQ,
@@ -56,26 +45,21 @@ export async function createOrderApplication() {
     { inheritAppConfig: true },
   );
   consumer.status.subscribe((status) =>
-    app.get(HealthController).setConsumerConnected('commands', status === 'connected' || status === 'unblocked'),
+    app
+      .get(HealthController)
+      .setConsumerConnected('commands', status === 'connected' || status === 'unblocked'),
   );
-  const events = app.connectMicroservice<MicroserviceOptions>(
-    {
-      transport: Transport.RMQ,
-      options: {
-        urls,
-        queue: eventQueue,
-        queueOptions: { durable: true, arguments: { 'x-dead-letter-exchange': deadExchange } },
-        persistent: true,
-        wildcards: true,
-        noAck: false,
-        exchange: config.getOrThrow('AMQP_EVENTS_EXCHANGE'),
-        exchangeType: 'topic',
-      },
-    },
-    { inheritAppConfig: true },
-  );
+  const events = app.connectMicroservice({
+    strategy: new InboxRmqServer(
+      { urls, queue: eventQueue, persistent: true, exchange: config.getOrThrow('AMQP_EVENTS_EXCHANGE') },
+      app.get(InboxReceiver),
+      app.get(InboxHandlerRegistry),
+    ),
+  });
   events.status.subscribe((status) =>
-    app.get(HealthController).setConsumerConnected('events', status === 'connected' || status === 'unblocked'),
+    app
+      .get(HealthController)
+      .setConsumerConnected('events', status === 'connected' || status === 'unblocked'),
   );
   await app.init();
   await app.startAllMicroservices();

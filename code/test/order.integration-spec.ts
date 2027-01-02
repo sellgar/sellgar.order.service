@@ -1363,7 +1363,7 @@ describe('Order agreements and acceptance in PostgreSQL', () => {
     ).toEqual([order.uuid]);
     expect((await queries.get(scope(order.uuid))).status).toBe('partially_returned');
     const [event] = await db.query(
-      'SELECT payload FROM outbox_event WHERE aggregate_uuid=$1 ORDER BY aggregate_version DESC LIMIT 1',
+      "SELECT payload FROM outbox_event WHERE payload->>'orderUuid'=$1::text ORDER BY (payload->>'version')::bigint DESC LIMIT 1",
       [order.uuid],
     );
     expect(event.payload.status).toBe('partially_returned');

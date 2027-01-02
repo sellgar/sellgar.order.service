@@ -2,11 +2,11 @@ import { Module } from '@nestjs/common';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { ClientsModule, Transport } from '@nestjs/microservices';
 import { TypeOrmModule } from '@nestjs/typeorm';
-import { OutboxModule } from '@sellgar/outbox';
+import { MessagingModule } from '@sellgar/outbox';
 import { PaginationModule } from '@sellgar/pagination';
 
 import { IdentityProjectionRepository } from './integration/identity/identity-projection.repository';
-import { IdentityProjectionController } from './integration/identity/identity-projection.controller';
+import { IdentityProjectionHandler } from './integration/identity/identity-projection.handler';
 import {
   IdentityProjectionRecoveryService,
   IDENTITY_PROJECTION_SOURCE,
@@ -17,10 +17,10 @@ import { HealthController } from './health/health.controller';
 import { CommerceGateway } from './integration/commerce/commerce.gateway';
 import { OrderEventsRepository } from './integration/outbox/order-events.repository';
 import { ORDER_OUTBOX_OPTIONS } from './integration/outbox/order-outbox.options';
-import { PaymentEventsController } from './integration/payment/payment-events.controller';
+import { PaymentEventsHandler } from './integration/payment/payment-events.handler';
 import { PaymentResultService } from './integration/payment/payment-result.service';
 import { PaymentGateway } from './integration/payment/payment.gateway';
-import { RefundEventsController } from './integration/payment/refund-events.controller';
+import { RefundEventsHandler } from './integration/payment/refund-events.handler';
 import { RefundResultService } from './integration/payment/refund-result.service';
 import { OrderController } from './order/controller/order.controller';
 import { OrderAdminController } from './order/management/controller/order-admin.controller';
@@ -85,17 +85,13 @@ const clients = [
         }),
       })),
     }),
-    OutboxModule.forRoot(ORDER_OUTBOX_OPTIONS),
+    MessagingModule.forRoot(ORDER_OUTBOX_OPTIONS),
   ],
-  controllers: [
-    IdentityProjectionController,
-    OrderController,
-    HealthController,
-    PaymentEventsController,
-    RefundEventsController,
-    OrderAdminController,
-  ],
+  controllers: [OrderController, HealthController, OrderAdminController],
   providers: [
+    IdentityProjectionHandler,
+    PaymentEventsHandler,
+    RefundEventsHandler,
     IdentityProjectionRepository,
     IdentityProjectionRecoveryService,
     RefundResultService,

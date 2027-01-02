@@ -82,17 +82,19 @@ export class IdentityProjectionRecoveryService implements OnModuleDestroy {
     }
   }
   private async recoverGaps(): Promise<void> {
-    const rows: { aggregate_type: string; aggregate_uuid: string }[] = await this.source.query(`
-      SELECT DISTINCT ie.aggregate_type,ie.aggregate_uuid FROM sync_issue si JOIN inbox_event ie USING(event_uuid)
-      WHERE si.resolved_at IS NULL AND ie.producer='identity_srv' AND ie.aggregate_type IN ('staff','customer') LIMIT 50`);
+    const rows: { realm: string; uuid: string }[] = await this.source.query(`
+      SELECT payload->>'realm' AS realm,payload->>'uuid' AS uuid FROM inbox_event
+      WHERE status='pending' AND attempts>0 AND producer='identity_srv'
+        AND event_type IN ('identity.staff.updated.v1','identity.customer.updated.v1')
+      GROUP BY payload->>'realm',payload->>'uuid' ORDER BY MIN(position) LIMIT 50`);
     for (const row of rows) {
       if (this.stopped) return;
       const snapshot = await firstValueFrom(
         this.identity
-          .send({ cmd: 'identity.subject.getSnapshot' }, { realm: row.aggregate_type, uuid: row.aggregate_uuid })
+          .send({ cmd: 'identity.subject.getSnapshot' }, { realm: row.realm, uuid: row.uuid })
           .pipe(timeout(5000)),
       );
-      if (snapshot?.realm !== row.aggregate_type || snapshot?.uuid !== row.aggregate_uuid)
+      if (snapshot?.realm !== row.realm || snapshot?.uuid !== row.uuid)
         throw new Error('Identity recovery returned another subject');
       await this.projections.synchronize(snapshot);
     }
